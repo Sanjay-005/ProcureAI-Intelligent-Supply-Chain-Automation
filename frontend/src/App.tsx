@@ -11,6 +11,7 @@ import {
   RefreshCw,
   BarChart3,
   Info,
+  History,
 } from "lucide-react";
 import "./styles/procurement-ui.css";
 
@@ -34,6 +35,19 @@ export default function App() {
 
   const [quoteDraft, setQuoteDraft] = useState<any>(null);
 
+  // Movement History & Production Demand State (Tab 1)
+  const [movementSku, setMovementSku] = useState<string>("");
+  const [movementFrom, setMovementFrom] = useState<string>("");
+  const [movementTo, setMovementTo] = useState<string>("");
+  const [movements, setMovements] = useState<any[]>([]);
+  const [demandHistory, setDemandHistory] = useState<any[]>([]);
+  const [movementForm, setMovementForm] = useState({
+    movementType: "PRODUCTION_ISSUE",
+    quantity: 20,
+    referenceCode: "WO-104",
+    reason: "",
+  });
+
   // 3-Way Match Form State
   const [matchForm, setMatchForm] = useState({
     po_number: "PO-2026-0001",
@@ -44,6 +58,34 @@ export default function App() {
     invoice_unit_price: 495,
     invoice_total_amount: 207900,
   });
+
+  const loadMovementHistory = async (sku: string, fromDate = movementFrom, toDate = movementTo) => {
+    if (!sku) {
+      setMovements([]);
+      setDemandHistory([]);
+      return;
+    }
+    try {
+      const params = new URLSearchParams();
+      if (fromDate) params.set("from", fromDate);
+      if (toDate) params.set("to", toDate);
+      const query = params.toString() ? `?${params.toString()}` : "";
+
+      const [movRes, demRes] = await Promise.all([
+        fetch(`${API_BASE}/inventory/${encodeURIComponent(sku)}/movements${query}`),
+        fetch(`${API_BASE}/inventory/${encodeURIComponent(sku)}/demand-history${query}`),
+      ]);
+      const movData = await movRes.json();
+      const demData = await demRes.json();
+
+      setMovements(Array.isArray(movData) ? movData : []);
+      setDemandHistory(Array.isArray(demData) ? demData : []);
+    } catch (err) {
+      console.error("Failed to load movement history:", err);
+      setMovements([]);
+      setDemandHistory([]);
+    }
+  };
 
   const refreshAll = async () => {
     try {
@@ -58,10 +100,20 @@ export default function App() {
       const poData = await poRes.json();
       const invcData = await invcRes.json();
 
-      setInventory(Array.isArray(invData) ? invData : []);
+      const safeInv = Array.isArray(invData) ? invData : [];
+      setInventory(safeInv);
       setRequisitions(Array.isArray(reqData) ? reqData : []);
       setPurchaseOrders(Array.isArray(poData) ? poData : []);
       setInvoices(Array.isArray(invcData) ? invcData : []);
+
+      if (safeInv.length > 0) {
+        const exists = safeInv.some((item: any) => item.sku === movementSku);
+        const activeSku = movementSku && exists ? movementSku : safeInv[0].sku;
+        if (activeSku !== movementSku) {
+          setMovementSku(activeSku);
+        }
+        await loadMovementHistory(activeSku);
+      }
 
       if (Array.isArray(reqData) && reqData.length > 0) {
         const stillExists = reqData.some((r: any) => r.id === selectedReqId);
@@ -109,6 +161,42 @@ export default function App() {
   useEffect(() => {
     if (selectedReqId) loadQuotations(selectedReqId);
   }, [selectedReqId]);
+
+  useEffect(() => {
+    if (movementSku) {
+      loadMovementHistory(movementSku, movementFrom, movementTo);
+    }
+  }, [movementSku, movementFrom, movementTo]);
+
+  const handleRecordMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!movementSku) return;
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/inventory/movements`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sku: movementSku,
+          movementType: movementForm.movementType,
+          quantity: Number(movementForm.quantity),
+          referenceCode: movementForm.referenceCode.trim() || null,
+          reason: movementForm.reason.trim() || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(`Movement Error (${res.status}): ${data.message || data.error || JSON.stringify(data)}`);
+        return;
+      }
+      setMovementForm((prev) => ({ ...prev, reason: "" }));
+      await refreshAll();
+    } catch (err: any) {
+      alert(`Movement Failed: ${err.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleRunForecast = async (sku: string) => {
     setLoading(true);
@@ -335,6 +423,75 @@ export default function App() {
     return { label: "No action", className: "badge badge-success" };
   };
 
+  const getRequisitionStatusMeta = (status: string) => {
+    switch (status) {
+      case "CONVERTED_TO_PO":
+        return { label: "CONVERTED_TO_PO", badgeClass: "badge badge-success" };
+      case "APPROVED":
+        return { label: "APPROVED", badgeClass: "badge badge-success" };
+      case "PENDING_APPROVAL":
+        return { label: "PENDING_APPROVAL", badgeClass: "badge badge-warning" };
+      case "REJECTED":
+        return { label: "REJECTED", badgeClass: "badge badge-danger" };
+      case "QUOTES_RECEIVED":
+        return { label: "QUOTES_RECEIVED", badgeClass: "badge badge-info" };
+      case "DRAFT":
+        return { label: "DRAFT", badgeClass: "badge badge-neutral" };
+      case "OPEN":
+      default:
+        return { label: status || "DRAFT", badgeClass: "badge badge-neutral" };
+    }
+  };
+
+  const renderRequisitionDecisionAction = (r: any) => {
+    if (r.status === "PENDING_APPROVAL") {
+      return (
+        <div className="action-group">
+          <button
+            type="button"
+            className="btn btn-success"
+            onClick={() => handleApprovePO(r.id)}
+          >
+            Approve & Issue PO
+          </button>
+        </div>
+      );
+    }
+    if (r.status === "CONVERTED_TO_PO") {
+      return <span className="badge badge-info">PO Issued</span>;
+    }
+    if (r.status === "APPROVED") {
+      return <span className="badge badge-success">Approved — Ready for PO</span>;
+    }
+    if (r.status === "REJECTED") {
+      return <span className="badge badge-danger">Decision: Rejected</span>;
+    }
+    if (r.status === "QUOTES_RECEIVED") {
+      return <span style={{ color: "#475569", fontSize: 13 }}>Route quote in Tab 2</span>;
+    }
+    return <span style={{ color: "#475569", fontSize: 13 }}>Awaiting quotes</span>;
+  };
+
+  const formatMovementTypeLabel = (type: string) => {
+    switch (type) {
+      case "SUPPLIER_RECEIPT":
+        return "Supplier receipt";
+      case "PRODUCTION_ISSUE":
+        return "Production issue";
+      case "DAMAGE_ADJUSTMENT":
+        return "Damage adjustment";
+      case "CYCLE_ADJUSTMENT":
+        return "Cycle adjustment";
+      default:
+        return type;
+    }
+  };
+
+  const maxDailyDemand = demandHistory.reduce(
+    (max, d) => Math.max(max, Number(d.productionIssuedUnits) || 0),
+    0
+  );
+
   const qtyNum = quoteDraft ? Number(quoteDraft.quantity) : NaN;
   const priceNum = quoteDraft ? Number(quoteDraft.unitPrice) : NaN;
   const totalNum = quoteDraft ? Number(quoteDraft.totalPrice) : NaN;
@@ -410,269 +567,490 @@ export default function App() {
 
       {/* TAB 1: INVENTORY MANAGER */}
       {activeTab === "INVENTORY" && (
-        <section className="surface-card" aria-labelledby="inventory-heading">
-          <div className="section-header">
-            <div>
-              <h2 id="inventory-heading" className="section-title">
-                Warehouse Component Stock & Inventory Planning
-              </h2>
-              <p className="section-desc">
-                Monitor live component stock levels, run stockout scans, and review transparent reorder-point calculations before raising requisitions.
-              </p>
+        <div className="section-stack">
+          <section className="surface-card" aria-labelledby="inventory-heading">
+            <div className="section-header">
+              <div>
+                <h2 id="inventory-heading" className="section-title">
+                  Warehouse Component Stock & Inventory Planning
+                </h2>
+                <p className="section-desc">
+                  Monitor live component stock levels, run stockout scans, and review transparent reorder-point calculations before raising requisitions.
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-label">Tracked Inventory SKUs</div>
-              <div className="kpi-value">{inventory.length}</div>
-              <div className="kpi-meta">Active warehouse components</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Below Reorder Threshold</div>
-              <div className="kpi-value">{itemsBelowThreshold}</div>
-              <div className="kpi-meta">Current stock &lt; threshold</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Active Scan Source</div>
-              <div className="kpi-value" style={{ fontSize: 15 }}>
-                {fc
-                  ? fc.forecast_source_type === "trained_model_forecast"
-                    ? "Trained Model"
-                    : "Fallback Estimate"
-                  : "Not run yet"}
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <div className="kpi-label">Tracked Inventory SKUs</div>
+                <div className="kpi-value">{inventory.length}</div>
+                <div className="kpi-meta">Active warehouse components</div>
               </div>
-              <div className="kpi-meta">{fc ? `SKU: ${fc.sku}` : "Select a SKU to scan"}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Scan Status</div>
-              <div className="kpi-value" style={{ fontSize: 15 }}>
-                {loading
-                  ? "Scanning..."
-                  : fc
-                  ? fc.stockout_risk
-                    ? "Reorder Triggered"
-                    : "Within Buffer"
-                  : "Ready"}
+              <div className="kpi-card">
+                <div className="kpi-label">Below Reorder Threshold</div>
+                <div className="kpi-value">{itemsBelowThreshold}</div>
+                <div className="kpi-meta">Current stock &lt; threshold</div>
               </div>
-              <div className="kpi-meta">
-                {fc
-                  ? fc.confidence_interval_status === "not_available"
-                    ? "Confidence interval: Not available"
-                    : fc.confidence_interval_status
-                  : "Awaiting scan"}
+              <div className="kpi-card">
+                <div className="kpi-label">Active Scan Source</div>
+                <div className="kpi-value" style={{ fontSize: 15 }}>
+                  {fc
+                    ? fc.forecast_source_type === "trained_model_forecast"
+                      ? "Trained Model"
+                      : "Fallback Estimate"
+                    : "Not run yet"}
+                </div>
+                <div className="kpi-meta">{fc ? `SKU: ${fc.sku}` : "Select a SKU to scan"}</div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Scan Status</div>
+                <div className="kpi-value" style={{ fontSize: 15 }}>
+                  {loading
+                    ? "Scanning..."
+                    : fc
+                    ? fc.stockout_risk
+                      ? "Reorder Triggered"
+                      : "Within Buffer"
+                    : "Ready"}
+                </div>
+                <div className="kpi-meta">
+                  {fc
+                    ? fc.confidence_interval_status === "not_available"
+                      ? "Confidence interval: Not available"
+                      : fc.confidence_interval_status
+                    : "Awaiting scan"}
+                </div>
               </div>
             </div>
-          </div>
 
-          {fc && (
-            <div
-              role="region"
-              aria-label="Forecast and reorder detail panel"
-              className={`forecast-panel ${
-                fc.stockout_risk ? "forecast-panel--risk" : "forecast-panel--safe"
-              }`}
-            >
-              <div className="forecast-panel-header">
-                <div className="forecast-panel-title">
-                  <Sparkles size={16} aria-hidden="true" />
-                  <span>Forecast & Reorder Plan ({fc.sku})</span>
-                  <span
-                    className={`badge ${
-                      fc.forecast_source_type === "trained_model_forecast"
-                        ? "badge-info"
-                        : "badge-warning"
-                    }`}
+            {fc && (
+              <div
+                role="region"
+                aria-label="Forecast and reorder detail panel"
+                className={`forecast-panel ${
+                  fc.stockout_risk ? "forecast-panel--risk" : "forecast-panel--safe"
+                }`}
+              >
+                <div className="forecast-panel-header">
+                  <div className="forecast-panel-title">
+                    <Sparkles size={16} aria-hidden="true" />
+                    <span>Forecast & Reorder Plan ({fc.sku})</span>
+                    <span
+                      className={`badge ${
+                        fc.forecast_source_type === "trained_model_forecast"
+                          ? "badge-info"
+                          : "badge-warning"
+                      }`}
+                    >
+                      {fc.forecast_source_type === "trained_model_forecast"
+                        ? "Trained Model Forecast"
+                        : "Fallback / Demo Estimate"}
+                    </span>
+                    <span
+                      className={`badge ${
+                        fc.stockout_risk ? "badge-danger" : "badge-success"
+                      }`}
+                    >
+                      {fc.stockout_risk ? "Reorder Recommended" : "No Reorder Needed"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setForecastBanner(null)}
+                    className="btn btn-ghost"
                   >
-                    {fc.forecast_source_type === "trained_model_forecast"
-                      ? "Trained Model Forecast"
-                      : "Fallback / Demo Estimate"}
-                  </span>
-                  <span
-                    className={`badge ${
-                      fc.stockout_risk ? "badge-danger" : "badge-success"
-                    }`}
-                  >
-                    {fc.stockout_risk ? "Reorder Recommended" : "No Reorder Needed"}
-                  </span>
+                    Dismiss
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setForecastBanner(null)}
-                  className="btn btn-ghost"
-                >
-                  Dismiss
-                </button>
-              </div>
 
-              <p className="forecast-explanation">{fc.explanation}</p>
+                <p className="forecast-explanation">{fc.explanation}</p>
 
-              {fc.sku_supported_in_model === false && (
-                <div className="warning-callout" role="alert">
-                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-                  <div>
-                    <strong>Unsupported SKU in Model:</strong> <code>{fc.sku}</code> is not in the
-                    trained SKU map; results use fallback baseline encoding without SKU-specific calibration.
-                  </div>
-                </div>
-              )}
-
-              <div className="metrics-grid">
-                <div className="metric-tile">
-                  <div className="metric-label">Current Stock</div>
-                  <div className="metric-value">{fc.current_stock} units</div>
-                  <div className="metric-sub">On-hand warehouse inventory</div>
-                </div>
-                <div className="metric-tile">
-                  <div className="metric-label">Predicted Daily Demand</div>
-                  <div className="metric-value">{fc.predicted_daily_demand} / day</div>
-                  <div className="metric-sub">Method: {fc.forecast_method || "point_forecast"}</div>
-                </div>
-                <div className="metric-tile">
-                  <div className="metric-label">Est. Days Remaining</div>
-                  <div className="metric-value">
-                    {fc.estimated_days_until_stockout !== null &&
-                    fc.estimated_days_until_stockout !== undefined
-                      ? `${fc.estimated_days_until_stockout} days`
-                      : "Not available (0 demand)"}
-                  </div>
-                  <div className="metric-sub">Current stock / daily demand</div>
-                </div>
-                <div className="metric-tile">
-                  <div className="metric-label">Lead-Time Demand & Safety Stock</div>
-                  <div className="metric-value">
-                    {fc.expected_demand_during_lead_time} + {fc.safety_stock} units
-                  </div>
-                  <div className="metric-sub">
-                    {fc.supplier_lead_time_days}d lead time + buffer
-                  </div>
-                </div>
-                <div className="metric-tile">
-                  <div className="metric-label">Reorder Point (ROP)</div>
-                  <div className="metric-value">{fc.reorder_point} units</div>
-                  <div className="metric-sub">
-                    {fc.at_or_below_reorder_point ? "At or below ROP" : "Above ROP"}
-                  </div>
-                </div>
-                <div className="metric-tile">
-                  <div className="metric-label">Recommended Order Qty</div>
-                  <div className="metric-value">{fc.recommended_reorder_quantity} units</div>
-                  <div className="metric-sub">
-                    Target ({fc.target_coverage_days}d): {fc.target_stock_level} | Base: {fc.base_order_quantity} | Confidence:{" "}
-                    {fc.confidence_interval_status === "not_available"
-                      ? "Not available"
-                      : fc.confidence_interval_status || "Not available"}
-                  </div>
-                </div>
-              </div>
-
-              <div className="forecast-notes">
-                {fc.safety_stock_basis && (
-                  <div>
-                    <strong>Safety Stock Basis:</strong> {fc.safety_stock_basis}
+                {fc.sku_supported_in_model === false && (
+                  <div className="warning-callout" role="alert">
+                    <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                    <div>
+                      <strong>Unsupported SKU in Model:</strong> <code>{fc.sku}</code> is not in the
+                      trained SKU map; results use fallback baseline encoding without SKU-specific calibration.
+                    </div>
                   </div>
                 )}
 
-                {Array.isArray(fc.ordering_adjustments_applied) &&
-                  fc.ordering_adjustments_applied.length > 0 && (
-                    <div style={{ marginTop: 4 }}>
-                      <strong>Order Quantity Adjustments:</strong>{" "}
-                      {fc.ordering_adjustments_applied.join(" ")}
+                <div className="metrics-grid">
+                  <div className="metric-tile">
+                    <div className="metric-label">Current Stock</div>
+                    <div className="metric-value">{fc.current_stock} units</div>
+                    <div className="metric-sub">On-hand warehouse inventory</div>
+                  </div>
+                  <div className="metric-tile">
+                    <div className="metric-label">Predicted Daily Demand</div>
+                    <div className="metric-value">{fc.predicted_daily_demand} / day</div>
+                    <div className="metric-sub">Method: {fc.forecast_method || "point_forecast"}</div>
+                  </div>
+                  <div className="metric-tile">
+                    <div className="metric-label">Est. Days Remaining</div>
+                    <div className="metric-value">
+                      {fc.estimated_days_until_stockout !== null &&
+                      fc.estimated_days_until_stockout !== undefined
+                        ? `${fc.estimated_days_until_stockout} days`
+                        : "Not available (0 demand)"}
+                    </div>
+                    <div className="metric-sub">Current stock / daily demand</div>
+                  </div>
+                  <div className="metric-tile">
+                    <div className="metric-label">Lead-Time Demand & Safety Stock</div>
+                    <div className="metric-value">
+                      {fc.expected_demand_during_lead_time} + {fc.safety_stock} units
+                    </div>
+                    <div className="metric-sub">
+                      {fc.supplier_lead_time_days}d lead time + buffer
+                    </div>
+                  </div>
+                  <div className="metric-tile">
+                    <div className="metric-label">Reorder Point (ROP)</div>
+                    <div className="metric-value">{fc.reorder_point} units</div>
+                    <div className="metric-sub">
+                      {fc.at_or_below_reorder_point ? "At or below ROP" : "Above ROP"}
+                    </div>
+                  </div>
+                  <div className="metric-tile">
+                    <div className="metric-label">Recommended Order Qty</div>
+                    <div className="metric-value">{fc.recommended_reorder_quantity} units</div>
+                    <div className="metric-sub">
+                      Target ({fc.target_coverage_days}d): {fc.target_stock_level} | Base: {fc.base_order_quantity} | Confidence:{" "}
+                      {fc.confidence_interval_status === "not_available"
+                        ? "Not available"
+                        : fc.confidence_interval_status || "Not available"}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="forecast-notes">
+                  {fc.safety_stock_basis && (
+                    <div>
+                      <strong>Safety Stock Basis:</strong> {fc.safety_stock_basis}
                     </div>
                   )}
 
-                {Array.isArray(fc.assumptions_and_warnings) &&
-                  fc.assumptions_and_warnings.length > 0 && (
-                    <ul>
-                      {fc.assumptions_and_warnings.map((note: string, i: number) => (
-                        <li key={i}>{note}</li>
-                      ))}
-                    </ul>
+                  {Array.isArray(fc.ordering_adjustments_applied) &&
+                    fc.ordering_adjustments_applied.length > 0 && (
+                      <div style={{ marginTop: 4 }}>
+                        <strong>Order Quantity Adjustments:</strong>{" "}
+                        {fc.ordering_adjustments_applied.join(" ")}
+                      </div>
+                    )}
+
+                  {Array.isArray(fc.assumptions_and_warnings) &&
+                    fc.assumptions_and_warnings.length > 0 && (
+                      <ul>
+                        {fc.assumptions_and_warnings.map((note: string, i: number) => (
+                          <li key={i}>{note}</li>
+                        ))}
+                      </ul>
+                    )}
+                </div>
+
+                {forecastBanner.auto_requisition_created && (
+                  <div className="requisition-callout">
+                    Draft Requisition #{forecastBanner.requisition?.id} created (Status:{" "}
+                    {forecastBanner.requisition?.status}, Routed to:{" "}
+                    {forecastBanner.requisition?.requiredApproverRole}) — review quotes & approve manually before any PO is sent.
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="empty-state-box" role="note">
+              <BarChart3 size={18} style={{ color: "#475569", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+              <div style={{ flex: 1 }}>
+                <p className="empty-state-title">Daily Production Demand (Issues Only)</p>
+                {demandHistory.length === 0 ? (
+                  <p className="empty-state-text">
+                    No production issue movements recorded for <code>{movementSku || "this SKU"}</code> in the selected range. Receipts and stock adjustments are excluded from demand.
+                  </p>
+                ) : (
+                  <div style={{ marginTop: 8, display: "grid", gap: 8 }}>
+                    {demandHistory.map((pt: any) => {
+                      const pct = maxDailyDemand > 0 ? Math.max(6, Math.round((pt.productionIssuedUnits / maxDailyDemand) * 100)) : 0;
+                      return (
+                        <div key={pt.date} style={{ display: "grid", gridTemplateColumns: "105px 1fr 110px", alignItems: "center", gap: 10, fontSize: 13 }}>
+                          <strong>{pt.date}</strong>
+                          <div style={{ background: "#e2e8f0", borderRadius: 6, height: 10, overflow: "hidden" }}>
+                            <div style={{ width: `${pct}%`, background: "#2563eb", height: "100%" }} />
+                          </div>
+                          <span style={{ textAlign: "right", color: "#334155" }}>
+                            {pt.productionIssuedUnits} units ({pt.movementCount}x)
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>SKU</th>
+                    <th>Component</th>
+                    <th>Current Stock</th>
+                    <th>Reorder Threshold</th>
+                    <th>Avg Daily Usage</th>
+                    <th>Status</th>
+                    <th>ML Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {inventory.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: "center", color: "#475569", padding: 24 }}>
+                        No inventory items loaded. Click <strong>Sync State</strong> to refresh from the backend.
+                      </td>
+                    </tr>
+                  ) : (
+                    inventory.map((item) => {
+                      const low = item.currentStock < item.reorderThreshold;
+                      const statusBadge = getInventoryRowStatus(item);
+                      return (
+                        <tr key={item.id}>
+                          <td>
+                            <code>{item.sku}</code>
+                          </td>
+                          <td style={{ fontWeight: 600 }}>{item.name}</td>
+                          <td style={{ color: low ? "#b91c1c" : "#065f46", fontWeight: 700 }}>
+                            {item.currentStock} units{" "}
+                            {low && (
+                              <AlertTriangle
+                                size={14}
+                                style={{ verticalAlign: "text-bottom" }}
+                                aria-label="Below reorder threshold"
+                              />
+                            )}
+                          </td>
+                          <td>{item.reorderThreshold} units</td>
+                          <td>{item.avgDailyConsumption} / day</td>
+                          <td>
+                            <span className={statusBadge.className}>{statusBadge.label}</span>
+                          </td>
+                          <td>
+                            <div className="action-group">
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => handleRunForecast(item.sku)}
+                              >
+                                Run ML Stockout Scan
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => setMovementSku(item.sku)}
+                              >
+                                View Ledger
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* MOVEMENT HISTORY AUDIT LEDGER SECTION */}
+          <section className="surface-card" aria-labelledby="movements-heading">
+            <div className="section-header">
+              <div>
+                <h2 id="movements-heading" className="section-title">
+                  <History size={18} aria-hidden="true" />
+                  <span>Inventory Movement History & Audit Ledger</span>
+                </h2>
+                <p className="section-desc">
+                  Append-only stock ledger recording supplier receipts, production issues, damage adjustments, and cycle corrections with full reason and reference audit trails.
+                </p>
+              </div>
+            </div>
+
+            <div className="toolbar">
+              <label className="inline-field">
+                <span>SKU:</span>
+                <select
+                  value={movementSku}
+                  onChange={(e) => setMovementSku(e.target.value)}
+                  className="form-control"
+                >
+                  {inventory.map((item) => (
+                    <option key={item.sku} value={item.sku}>
+                      {item.sku} — {item.name} ({item.currentStock} units)
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="inline-field">
+                <span>From:</span>
+                <input
+                  type="date"
+                  className="form-control"
+                  value={movementFrom}
+                  onChange={(e) => setMovementFrom(e.target.value)}
+                />
+              </label>
+
+              <label className="inline-field">
+                <span>To:</span>
+                <input
+                  type="date"
+                  className="form-control"
+                  value={movementTo}
+                  onChange={(e) => setMovementTo(e.target.value)}
+                />
+              </label>
+
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setMovementFrom("");
+                  setMovementTo("");
+                }}
+              >
+                Clear Dates
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleRecordMovement}
+              className="surface-card"
+              style={{ marginBottom: 18, background: "#f8fafc" }}
+            >
+              <h3 className="section-title" style={{ fontSize: 15, marginBottom: 10 }}>
+                Record Stock Movement ({movementSku || "Select SKU"})
+              </h3>
+              <div className="form-grid">
+                <label className="field-label">
+                  <span>Movement Type</span>
+                  <select
+                    className="form-control"
+                    value={movementForm.movementType}
+                    onChange={(e) =>
+                      setMovementForm({ ...movementForm, movementType: e.target.value })
+                    }
+                  >
+                    <option value="PRODUCTION_ISSUE">Production issue (Decreases)</option>
+                    <option value="SUPPLIER_RECEIPT">Supplier receipt (Increases)</option>
+                    <option value="DAMAGE_ADJUSTMENT">Damage adjustment (Decreases)</option>
+                    <option value="CYCLE_ADJUSTMENT">Cycle adjustment (+ / - delta)</option>
+                  </select>
+                </label>
+
+                <label className="field-label">
+                  <span>
+                    {movementForm.movementType === "CYCLE_ADJUSTMENT"
+                      ? "Quantity Delta (+ or -)"
+                      : "Quantity (units)"}
+                  </span>
+                  <input
+                    type="number"
+                    required
+                    className="form-control"
+                    value={movementForm.quantity}
+                    onChange={(e) =>
+                      setMovementForm({ ...movementForm, quantity: Number(e.target.value) })
+                    }
+                  />
+                </label>
+
+                <label className="field-label">
+                  <span>Reference (e.g., WO-104, PO-2026-0005)</span>
+                  <input
+                    className="form-control"
+                    placeholder="Work order or PO ref"
+                    value={movementForm.referenceCode}
+                    onChange={(e) =>
+                      setMovementForm({ ...movementForm, referenceCode: e.target.value })
+                    }
+                  />
+                </label>
+
+                <label className="field-label">
+                  <span>Reason / Audit Note</span>
+                  <input
+                    className="form-control"
+                    placeholder="Why stock changed or correction reason"
+                    value={movementForm.reason}
+                    onChange={(e) =>
+                      setMovementForm({ ...movementForm, reason: e.target.value })
+                    }
+                  />
+                </label>
               </div>
 
-              {forecastBanner.auto_requisition_created && (
-                <div className="requisition-callout">
-                  Draft Requisition #{forecastBanner.requisition?.id} created (Status:{" "}
-                  {forecastBanner.requisition?.status}, Routed to:{" "}
-                  {forecastBanner.requisition?.requiredApproverRole}) — review quotes & approve manually before any PO is sent.
-                </div>
-              )}
-            </div>
-          )}
+              <div className="action-group" style={{ marginTop: 12 }}>
+                <button type="submit" className="btn btn-primary">
+                  Record Movement
+                </button>
+              </div>
+            </form>
 
-          <div className="empty-state-box" role="note">
-            <BarChart3 size={18} style={{ color: "#475569", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-            <div>
-              <p className="empty-state-title">Demand Trend Visualization</p>
-              <p className="empty-state-text">
-                Demand history is not available yet. Forecast details are based on the inputs shown below.
-              </p>
-            </div>
-          </div>
-
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>SKU</th>
-                  <th>Component</th>
-                  <th>Current Stock</th>
-                  <th>Reorder Threshold</th>
-                  <th>Avg Daily Usage</th>
-                  <th>Status</th>
-                  <th>ML Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {inventory.length === 0 ? (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
                   <tr>
-                    <td colSpan={7} style={{ textAlign: "center", color: "#475569", padding: 24 }}>
-                      No inventory items loaded. Click <strong>Sync State</strong> to refresh from the backend.
-                    </td>
+                    <th>Date</th>
+                    <th>SKU</th>
+                    <th>Movement</th>
+                    <th>Quantity</th>
+                    <th>Stock after</th>
+                    <th>Reference</th>
+                    <th>Reason</th>
                   </tr>
-                ) : (
-                  inventory.map((item) => {
-                    const low = item.currentStock < item.reorderThreshold;
-                    const statusBadge = getInventoryRowStatus(item);
-                    return (
-                      <tr key={item.id}>
-                        <td>
-                          <code>{item.sku}</code>
-                        </td>
-                        <td style={{ fontWeight: 600 }}>{item.name}</td>
-                        <td style={{ color: low ? "#b91c1c" : "#065f46", fontWeight: 700 }}>
-                          {item.currentStock} units{" "}
-                          {low && (
-                            <AlertTriangle
-                              size={14}
-                              style={{ verticalAlign: "text-bottom" }}
-                              aria-label="Below reorder threshold"
-                            />
-                          )}
-                        </td>
-                        <td>{item.reorderThreshold} units</td>
-                        <td>{item.avgDailyConsumption} / day</td>
-                        <td>
-                          <span className={statusBadge.className}>{statusBadge.label}</span>
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            onClick={() => handleRunForecast(item.sku)}
+                </thead>
+                <tbody>
+                  {movements.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: "center", color: "#475569", padding: 24 }}>
+                        No movement history found for <code>{movementSku || "this SKU"}</code>.
+                      </td>
+                    </tr>
+                  ) : (
+                    movements.map((m) => {
+                      const delta = Number(m.quantityDelta) || 0;
+                      const formattedDate = m.createdAt
+                        ? String(m.createdAt).replace("T", " ").slice(0, 16)
+                        : "-";
+                      return (
+                        <tr key={m.id}>
+                          <td>{formattedDate}</td>
+                          <td>
+                            <code>{m.sku}</code>
+                          </td>
+                          <td style={{ fontWeight: 600 }}>
+                            {formatMovementTypeLabel(m.movementType)}
+                          </td>
+                          <td
+                            style={{
+                              fontWeight: 700,
+                              color: delta >= 0 ? "#065f46" : "#b91c1c",
+                            }}
                           >
-                            Run ML Stockout Scan
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                            {delta > 0 ? `+${delta}` : delta}
+                          </td>
+                          <td style={{ fontWeight: 700 }}>{m.stockAfter}</td>
+                          <td>{m.referenceCode || "—"}</td>
+                          <td style={{ fontSize: 13, color: "#334155" }}>{m.reason || "—"}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       )}
 
       {/* TAB 2: PROCUREMENT OFFICER */}
@@ -950,45 +1328,26 @@ export default function App() {
                     </td>
                   </tr>
                 ) : (
-                  requisitions.map((r) => (
-                    <tr key={r.id}>
-                      <td>
-                        <strong>#{r.id}</strong>
-                      </td>
-                      <td style={{ fontWeight: 600 }}>{r.item?.name}</td>
-                      <td>{r.requestedQuantity}</td>
-                      <td>₹{r.estimatedTotalAmount}</td>
-                      <td>
-                        <code>{r.requiredApproverRole}</code>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            r.status === "CONVERTED_TO_PO"
-                              ? "badge-success"
-                              : r.status === "PENDING_APPROVAL"
-                              ? "badge-warning"
-                              : "badge-neutral"
-                          }`}
-                        >
-                          {r.status}
-                        </span>
-                      </td>
-                      <td>
-                        {r.status === "PENDING_APPROVAL" ? (
-                          <button
-                            type="button"
-                            className="btn btn-success"
-                            onClick={() => handleApprovePO(r.id)}
-                          >
-                            Approve & Issue PO
-                          </button>
-                        ) : (
-                          <span style={{ color: "#475569", fontSize: 13 }}>{r.status}</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                  requisitions.map((r) => {
+                    const statusMeta = getRequisitionStatusMeta(r.status);
+                    return (
+                      <tr key={r.id}>
+                        <td>
+                          <strong>#{r.id}</strong>
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{r.item?.name}</td>
+                        <td>{r.requestedQuantity}</td>
+                        <td>₹{r.estimatedTotalAmount}</td>
+                        <td>
+                          <code>{r.requiredApproverRole}</code>
+                        </td>
+                        <td>
+                          <span className={statusMeta.badgeClass}>{statusMeta.label}</span>
+                        </td>
+                        <td>{renderRequisitionDecisionAction(r)}</td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

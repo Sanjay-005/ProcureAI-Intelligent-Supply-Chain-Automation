@@ -25,12 +25,14 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.*;
 
 @Service
 public class ProcurementOrchestratorService {
 
     private final InventoryItemRepository inventoryRepo;
+    private final InventoryMovementRepository movementRepo;
     private final SupplierRepository supplierRepo;
     private final PurchaseRequisitionRepository requisitionRepo;
     private final QuotationRepository quotationRepo;
@@ -46,6 +48,7 @@ public class ProcurementOrchestratorService {
 
     public ProcurementOrchestratorService(
             InventoryItemRepository inventoryRepo,
+            InventoryMovementRepository movementRepo,
             SupplierRepository supplierRepo,
             PurchaseRequisitionRepository requisitionRepo,
             QuotationRepository quotationRepo,
@@ -56,6 +59,7 @@ public class ProcurementOrchestratorService {
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper) {
         this.inventoryRepo = inventoryRepo;
+        this.movementRepo = movementRepo;
         this.supplierRepo = supplierRepo;
         this.requisitionRepo = requisitionRepo;
         this.quotationRepo = quotationRepo;
@@ -69,6 +73,134 @@ public class ProcurementOrchestratorService {
 
     public List<InventoryItem> getAllInventory() {
         return inventoryRepo.findAll();
+    }
+
+    @Transactional
+    public InventoryMovement recordInventoryMovement(RecordMovementRequest req) {
+        if (req == null || req.sku() == null || req.sku().isBlank()) {
+            throw new IllegalArgumentException("SKU is required to record an inventory movement.");
+        }
+        if (req.movementType() == null || req.movementType().isBlank()) {
+            throw new IllegalArgumentException("Movement type is required.");
+        }
+        if (req.quantity() == null || req.quantity() == 0) {
+            throw new IllegalArgumentException("Quantity must be non-zero.");
+        }
+
+        InventoryItem item = inventoryRepo.findBySku(req.sku().trim())
+                .orElseThrow(() -> new IllegalArgumentException("Unknown SKU: " + req.sku().trim()));
+
+        String normalizedType = req.movementType().trim().toUpperCase(Locale.ROOT);
+        int delta;
+
+        switch (normalizedType) {
+            case "SUPPLIER_RECEIPT" -> {
+                if (req.quantity() <= 0) {
+                    throw new IllegalArgumentException("Supplier receipt quantity must be positive.");
+                }
+                delta = req.quantity();
+            }
+            case "PRODUCTION_ISSUE", "DAMAGE_ADJUSTMENT" -> {
+                if (req.quantity() <= 0) {
+                    throw new IllegalArgumentException(normalizedType + " quantity must be positive.");
+                }
+                delta = -req.quantity();
+            }
+            case "CYCLE_ADJUSTMENT" -> delta = req.quantity();
+            default -> throw new IllegalArgumentException("Unsupported movement type: " + req.movementType());
+        }
+
+        String refCode = (req.referenceCode() == null || req.referenceCode().isBlank())
+                ? null : req.referenceCode().trim();
+        String reasonText = (req.reason() == null || req.reason().isBlank())
+                ? "Manual ledger entry (" + normalizedType + ")" : req.reason().trim();
+
+        return recordInventoryMovementInternal(item, normalizedType, delta, refCode, reasonText);
+    }
+
+    private InventoryMovement recordInventoryMovementInternal(
+            InventoryItem item,
+            String movementType,
+            int quantityDelta,
+            String referenceCode,
+            String reason) {
+        if (quantityDelta == 0) {
+            throw new IllegalArgumentException("Movement quantity delta cannot be zero.");
+        }
+        int currentStock = item.getCurrentStock() != null ? item.getCurrentStock() : 0;
+        int nextStock = currentStock + quantityDelta;
+        if (nextStock < 0) {
+            throw new IllegalArgumentException(
+                    "Insufficient stock for SKU " + item.getSku()
+                            + ": available " + currentStock + ", requested change " + quantityDelta + ".");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        item.setCurrentStock(nextStock);
+        item.setUpdatedAt(now);
+        inventoryRepo.save(item);
+
+        InventoryMovement movement = new InventoryMovement();
+        movement.setItem(item);
+        movement.setSku(item.getSku());
+        movement.setMovementType(movementType);
+        movement.setQuantityDelta(quantityDelta);
+        movement.setStockAfter(nextStock);
+        movement.setReferenceCode(referenceCode);
+        movement.setReason(reason);
+        movement.setCreatedAt(now);
+        return movementRepo.save(movement);
+    }
+
+    public List<InventoryMovement> getMovementsForSku(String sku, LocalDate from, LocalDate to) {
+        if (sku == null || sku.isBlank()) {
+            throw new IllegalArgumentException("SKU is required.");
+        }
+        String cleanSku = sku.trim();
+        if (from != null && to != null) {
+            if (from.isAfter(to)) {
+                throw new IllegalArgumentException("'from' date cannot be after 'to' date.");
+            }
+            return movementRepo.findBySkuAndCreatedAtBetweenOrderByCreatedAtDescIdDesc(
+                    cleanSku, from.atStartOfDay(), to.atTime(LocalTime.MAX));
+        }
+        if (from != null) {
+            return movementRepo.findBySkuOrderByCreatedAtDescIdDesc(cleanSku).stream()
+                    .filter(m -> !m.getCreatedAt().toLocalDate().isBefore(from))
+                    .toList();
+        }
+        if (to != null) {
+            return movementRepo.findBySkuOrderByCreatedAtDescIdDesc(cleanSku).stream()
+                    .filter(m -> !m.getCreatedAt().toLocalDate().isAfter(to))
+                    .toList();
+        }
+        return movementRepo.findBySkuOrderByCreatedAtDescIdDesc(cleanSku);
+    }
+
+    public List<DailyDemandPointDto> getDailyProductionDemand(String sku, LocalDate from, LocalDate to) {
+        List<InventoryMovement> rows = getMovementsForSku(sku, from, to);
+        Map<LocalDate, int[]> dailyAgg = new TreeMap<>();
+
+        for (InventoryMovement m : rows) {
+            if (!"PRODUCTION_ISSUE".equalsIgnoreCase(m.getMovementType())) {
+                continue;
+            }
+            LocalDate day = m.getCreatedAt().toLocalDate();
+            int issuedUnits = Math.abs(m.getQuantityDelta() != null ? m.getQuantityDelta() : 0);
+            int[] bucket = dailyAgg.computeIfAbsent(day, k -> new int[]{0, 0});
+            bucket[0] += issuedUnits;
+            bucket[1] += 1;
+        }
+
+        List<DailyDemandPointDto> result = new ArrayList<>();
+        for (Map.Entry<LocalDate, int[]> entry : dailyAgg.entrySet()) {
+            result.add(new DailyDemandPointDto(
+                    entry.getKey().toString(),
+                    entry.getValue()[0],
+                    entry.getValue()[1]
+            ));
+        }
+        return result;
     }
 
     @Transactional
@@ -161,7 +293,8 @@ public class ProcurementOrchestratorService {
             {"battery", "li-ion", "wh"},
             {"ssd", "nvme"},
             {"processor", "cpu", "core i7", "intel"},
-            {"display", "oled", "lcd", "fhd", "panel"}
+            {"display", "oled", "lcd", "fhd", "panel"},
+            {"webcam", "camera", "4k", "autofocus", "cam"}
         };
 
         for (String[] group : groups) {
@@ -487,14 +620,7 @@ public class ProcurementOrchestratorService {
 
         ExtractedQuotationDto extracted = objectMapper.readValue(rawExtract, ExtractedQuotationDto.class);
 
-        String expectedItem = pr.getItem().getName().toLowerCase();
-        String extractedItem = extracted.getProductName() != null ? extracted.getProductName().toLowerCase() : "";
-        boolean itemMatches = extractedItem.contains("battery") && expectedItem.contains("battery")
-                || extractedItem.contains("processor") && expectedItem.contains("processor")
-                || extractedItem.contains("ssd") && expectedItem.contains("ssd")
-                || extractedItem.contains(pr.getItem().getSku().toLowerCase());
-
-        if (!itemMatches) {
+        if (!isComponentMatchingRequisition(extracted.getProductName(), pr)) {
             throw new IllegalArgumentException(
                     "Uploaded PDF is for '" + extracted.getProductName()
                             + "', which does not match Requisition #" + requisitionId + " (" + pr.getItem().getName() + ").");
@@ -670,10 +796,16 @@ public class ProcurementOrchestratorService {
             po.setStatus("COMPLETED");
             poRepo.save(po);
 
-            InventoryItem item = po.getRequisition().getItem();
-            item.setCurrentStock(item.getCurrentStock() + goodReceivedQty);
-            item.setUpdatedAt(LocalDateTime.now());
-            inventoryRepo.save(item);
+            if (goodReceivedQty > 0) {
+                InventoryItem item = po.getRequisition().getItem();
+                recordInventoryMovementInternal(
+                        item,
+                        "SUPPLIER_RECEIPT",
+                        goodReceivedQty,
+                        po.getPoNumber(),
+                        "3-Way Match verified for invoice " + req.getInvoiceNumber()
+                );
+            }
         } else {
             invoice.setMatchStatus("DISCREPANCY_FLAGGED");
             invoice.setDiscrepancyNotes(String.join(" | ", discrepancies));

@@ -1,3 +1,4 @@
+com\procureai\core\repository\InventoryMovementRepository.class
 com\procureai\core\repository\QuotationRepository.class
 com\procureai\core\service\ProcurementOrchestratorService$2.class
 com\procureai\core\dto\ProcurementDtos$RankedSupplierOutputDto.class
@@ -7,6 +8,7 @@ com\procureai\core\model\Invoice.class
 com\procureai\core\model\Quotation.class
 com\procureai\core\dto\ProcurementDtos$QuotationPreviewDto.class
 com\procureai\core\dto\ProcurementDtos$QuotationArithmeticCheckDto.class
+com\procureai\core\dto\ProcurementDtos$RecordMovementRequest.class
 com\procureai\core\repository\InventoryItemRepository.class
 com\procureai\core\model\PurchaseRequisition.class
 com\procureai\core\service\ProcurementOrchestratorService.class
@@ -14,7 +16,9 @@ com\procureai\core\controller\GlobalExceptionHandler.class
 com\procureai\core\dto\ProcurementDtos$StockoutForecastRequest.class
 com\procureai\core\controller\ProcurementController.class
 com\procureai\core\config\AppConfig.class
+com\procureai\core\model\InventoryMovement.class
 com\procureai\core\dto\ProcurementDtos$ConfirmQuotationRequest.class
+com\procureai\core\dto\ProcurementDtos$DailyDemandPointDto.class
 com\procureai\core\dto\ProcurementDtos$ExtractedQuotationDto.class
 com\procureai\core\dto\ProcurementDtos$ShipmentWebhookEvent.class
 com\procureai\core\service\ProcurementOrchestratorService$1.class

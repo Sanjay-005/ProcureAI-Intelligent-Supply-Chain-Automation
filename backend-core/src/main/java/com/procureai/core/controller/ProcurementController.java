@@ -13,6 +13,8 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.util.List;
 
+import java.time.LocalDate;
+
 @RestController
 @RequestMapping("/api/procurement")
 @RequiredArgsConstructor
@@ -110,5 +112,26 @@ public class ProcurementController {
     @GetMapping("/invoices")
     public List<Invoice> getInvoices() {
         return invoiceRepo.findAll();
+    }
+
+    @PostMapping("/inventory/movements")
+    public ResponseEntity<InventoryMovement> recordInventoryMovement(@RequestBody RecordMovementRequest request) {
+        return ResponseEntity.ok(orchestratorService.recordInventoryMovement(request));
+    }
+
+    @GetMapping("/inventory/{sku}/movements")
+    public List<InventoryMovement> getInventoryMovements(
+            @PathVariable String sku,
+            @RequestParam(required = false) LocalDate from,
+            @RequestParam(required = false) LocalDate to) {
+        return orchestratorService.getMovementsForSku(sku, from, to);
+    }
+
+    @GetMapping("/inventory/{sku}/demand-history")
+    public List<DailyDemandPointDto> getInventoryDemandHistory(
+            @PathVariable String sku,
+            @RequestParam(required = false) LocalDate from,
+            @RequestParam(required = false) LocalDate to) {
+        return orchestratorService.getDailyProductionDemand(sku, from, to);
     }
 }

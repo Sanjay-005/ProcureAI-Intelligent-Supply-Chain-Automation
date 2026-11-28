@@ -1,8 +1,11 @@
 package com.procureai.core.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.procureai.core.dto.ProcurementDtos.DailyDemandPointDto;
+import com.procureai.core.dto.ProcurementDtos.RecordMovementRequest;
 import com.procureai.core.dto.ProcurementDtos.StockoutForecastResponse;
 import com.procureai.core.model.InventoryItem;
+import com.procureai.core.model.InventoryMovement;
 import com.procureai.core.model.PurchaseRequisition;
 import com.procureai.core.repository.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +18,7 @@ import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.web.client.RestClient;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -27,6 +31,7 @@ import static org.mockito.Mockito.*;
 class ProcurementOrchestratorServiceTest {
 
     @Mock private InventoryItemRepository inventoryRepo;
+    @Mock private InventoryMovementRepository movementRepo;
     @Mock private SupplierRepository supplierRepo;
     @Mock private PurchaseRequisitionRepository requisitionRepo;
     @Mock private QuotationRepository quotationRepo;
@@ -43,6 +48,7 @@ class ProcurementOrchestratorServiceTest {
     void setUp() {
         service = new ProcurementOrchestratorService(
                 inventoryRepo,
+                movementRepo,
                 supplierRepo,
                 requisitionRepo,
                 quotationRepo,
@@ -132,5 +138,89 @@ class ProcurementOrchestratorServiceTest {
                 () -> service.approveAndGeneratePO(5, 3)
         );
         verify(poRepo, never()).save(any());
+    }
+
+    @Test
+    void productionIssueUpdatesStockAndAppendsLedgerEntry() {
+        InventoryItem item = new InventoryItem();
+        item.setId(2);
+        item.setSku("BAT-LI-65WH");
+        item.setName("65Wh Li-Ion Laptop Battery");
+        item.setCurrentStock(505);
+
+        when(inventoryRepo.findBySku("BAT-LI-65WH")).thenReturn(Optional.of(item));
+        when(inventoryRepo.save(any(InventoryItem.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(movementRepo.save(any(InventoryMovement.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        InventoryMovement saved = service.recordInventoryMovement(
+                new RecordMovementRequest("BAT-LI-65WH", "PRODUCTION_ISSUE", 20, "WO-104", "Assembly batch")
+        );
+
+        assertEquals(485, item.getCurrentStock());
+        assertEquals(-20, saved.getQuantityDelta());
+        assertEquals(485, saved.getStockAfter());
+        assertEquals("WO-104", saved.getReferenceCode());
+        verify(inventoryRepo, times(1)).save(item);
+        verify(movementRepo, times(1)).save(any(InventoryMovement.class));
+    }
+
+    @Test
+    void productionIssueRejectsWhenStockInsufficient() {
+        InventoryItem item = new InventoryItem();
+        item.setId(2);
+        item.setSku("BAT-LI-65WH");
+        item.setCurrentStock(10);
+
+        when(inventoryRepo.findBySku("BAT-LI-65WH")).thenReturn(Optional.of(item));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.recordInventoryMovement(
+                        new RecordMovementRequest("BAT-LI-65WH", "PRODUCTION_ISSUE", 20, "WO-105", "Over-issue test")
+                )
+        );
+
+        assertEquals(10, item.getCurrentStock());
+        verify(inventoryRepo, never()).save(any());
+        verify(movementRepo, never()).save(any());
+    }
+
+    @Test
+    void dailyProductionDemandCountsOnlyProductionIssues() {
+        LocalDateTime day = LocalDateTime.of(2026, 11, 20, 10, 0);
+
+        InventoryMovement issue1 = new InventoryMovement();
+        issue1.setSku("BAT-LI-65WH");
+        issue1.setMovementType("PRODUCTION_ISSUE");
+        issue1.setQuantityDelta(-20);
+        issue1.setCreatedAt(day);
+
+        InventoryMovement issue2 = new InventoryMovement();
+        issue2.setSku("BAT-LI-65WH");
+        issue2.setMovementType("PRODUCTION_ISSUE");
+        issue2.setQuantityDelta(-15);
+        issue2.setCreatedAt(day.plusHours(3));
+
+        InventoryMovement receipt = new InventoryMovement();
+        receipt.setSku("BAT-LI-65WH");
+        receipt.setMovementType("SUPPLIER_RECEIPT");
+        receipt.setQuantityDelta(100);
+        receipt.setCreatedAt(day.plusHours(4));
+
+        InventoryMovement damage = new InventoryMovement();
+        damage.setSku("BAT-LI-65WH");
+        damage.setMovementType("DAMAGE_ADJUSTMENT");
+        damage.setQuantityDelta(-5);
+        damage.setCreatedAt(day.plusHours(5));
+
+        when(movementRepo.findBySkuOrderByCreatedAtDescIdDesc("BAT-LI-65WH"))
+                .thenReturn(List.of(damage, receipt, issue2, issue1));
+
+        List<DailyDemandPointDto> points = service.getDailyProductionDemand("BAT-LI-65WH", null, null);
+
+        assertEquals(1, points.size());
+        assertEquals("2026-11-20", points.get(0).date());
+        assertEquals(35, points.get(0).productionIssuedUnits());
+        assertEquals(2, points.get(0).movementCount());
     }
 }

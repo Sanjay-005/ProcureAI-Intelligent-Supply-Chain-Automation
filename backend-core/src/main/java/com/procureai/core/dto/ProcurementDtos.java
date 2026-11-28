@@ -325,4 +325,18 @@ public record ConfirmQuotationRequest(
         Integer deliveryDays,
         String paymentTerms
 ) {}
+
+public record RecordMovementRequest(
+            String sku,
+            String movementType,
+            Integer quantity,
+            String referenceCode,
+            String reason
+    ) {}
+
+    public record DailyDemandPointDto(
+            String date,
+            Integer productionIssuedUnits,
+            Integer movementCount
+    ) {}
 }
