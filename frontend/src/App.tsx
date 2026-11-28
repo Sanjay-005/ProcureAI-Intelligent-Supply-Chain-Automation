@@ -9,7 +9,10 @@ import {
   Upload,
   ShieldCheck,
   RefreshCw,
+  BarChart3,
+  Info,
 } from "lucide-react";
+import "./styles/procurement-ui.css";
 
 const API_BASE = "http://localhost:8080/api/procurement";
 
@@ -28,6 +31,8 @@ export default function App() {
   const [webhookBanner, setWebhookBanner] = useState<any>(null);
   const [duplicateHits, setDuplicateHits] = useState<number>(0);
   const [loading, setLoading] = useState(false);
+
+  const [quoteDraft, setQuoteDraft] = useState<any>(null);
 
   // 3-Way Match Form State
   const [matchForm, setMatchForm] = useState({
@@ -127,24 +132,66 @@ export default function App() {
     try {
       const formData = new FormData();
       formData.append("file", e.target.files[0]);
-      const res = await fetch(`${API_BASE}/requisitions/${selectedReqId}/quotations/upload`, {
+      const res = await fetch(`${API_BASE}/requisitions/${selectedReqId}/quotations/extract-preview`, {
         method: "POST",
         body: formData,
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(`Upload Error (${res.status}): ${data.message || data.error || JSON.stringify(data)}`);
+        alert(`Extraction Error (${res.status}): ${data.message || data.error || JSON.stringify(data)}`);
         return;
       }
-      if (Array.isArray(data)) {
-        setQuotations(data);
-      }
-      await refreshAll();
+      setQuoteDraft({
+        draftId: data.draftId,
+        originalFileName: data.originalFileName,
+        supplierName: data.supplierName || "",
+        productName: data.productName || "",
+        quantity: data.quantity ?? "",
+        unitPrice: data.unitPrice ?? "",
+        totalPrice: data.totalPrice ?? "",
+        deliveryDays: data.deliveryDays ?? "",
+        paymentTerms: data.paymentTerms || "Net 30",
+        missingFields: Array.isArray(data.missingFields) ? data.missingFields : [],
+        validationWarnings: Array.isArray(data.validationWarnings) ? data.validationWarnings : [],
+      });
     } catch (err: any) {
       alert(`Upload Failed: ${err.message}`);
     } finally {
       setLoading(false);
       e.target.value = "";
+    }
+  };
+
+  const handleConfirmDraft = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedReqId || !quoteDraft) return;
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/requisitions/${selectedReqId}/quotations/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          draftId: quoteDraft.draftId,
+          supplierName: quoteDraft.supplierName,
+          productName: quoteDraft.productName,
+          quantity: Number(quoteDraft.quantity),
+          unitPrice: Number(quoteDraft.unitPrice),
+          totalPrice: Number(quoteDraft.totalPrice),
+          deliveryDays: Number(quoteDraft.deliveryDays),
+          paymentTerms: quoteDraft.paymentTerms,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(`Save Error (${res.status}): ${data.message || data.error || JSON.stringify(data)}`);
+        return;
+      }
+      setQuoteDraft(null);
+      if (Array.isArray(data)) setQuotations(data);
+      await refreshAll();
+      await loadQuotations(selectedReqId);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -253,123 +300,402 @@ export default function App() {
     }
   };
 
+  const fc = forecastBanner?.forecast;
+
+  const itemsBelowThreshold = inventory.filter(
+    (item) =>
+      typeof item.currentStock === "number" &&
+      typeof item.reorderThreshold === "number" &&
+      item.currentStock < item.reorderThreshold
+  ).length;
+
+  const getInventoryRowStatus = (item: any) => {
+    const isScannedItem = fc && fc.sku === item.sku;
+    if (isScannedItem) {
+      if (fc.stockout_risk) {
+        return { label: "Reorder", className: "badge badge-danger" };
+      }
+      if (fc.forecast_source_type !== "trained_model_forecast") {
+        return { label: "Fallback estimate", className: "badge badge-warning" };
+      }
+      return { label: "No action", className: "badge badge-success" };
+    }
+
+    if (
+      typeof item.currentStock === "number" &&
+      typeof item.reorderThreshold === "number"
+    ) {
+      if (item.currentStock < item.reorderThreshold) {
+        return { label: "Reorder", className: "badge badge-danger" };
+      }
+      if (item.currentStock <= item.reorderThreshold * 1.25) {
+        return { label: "Monitor", className: "badge badge-warning" };
+      }
+    }
+    return { label: "No action", className: "badge badge-success" };
+  };
+
+  const qtyNum = quoteDraft ? Number(quoteDraft.quantity) : NaN;
+  const priceNum = quoteDraft ? Number(quoteDraft.unitPrice) : NaN;
+  const totalNum = quoteDraft ? Number(quoteDraft.totalPrice) : NaN;
+  const hasMathInputs =
+    quoteDraft && !Number.isNaN(qtyNum) && !Number.isNaN(priceNum) && qtyNum > 0 && priceNum > 0;
+  const computedTotal = hasMathInputs ? Number((qtyNum * priceNum).toFixed(2)) : null;
+  const mathMismatch =
+    quoteDraft &&
+    computedTotal !== null &&
+    !Number.isNaN(totalNum) &&
+    Math.abs(computedTotal - totalNum) > 0.05;
+
   return (
-    <div style={styles.page}>
-      <header style={styles.header}>
+    <div className="app-shell">
+      <header className="app-header">
         <div>
-          <h1 style={styles.title}>ProcureAI — Intelligent Supply Chain Automation</h1>
-          <p style={styles.subtitle}>
-            ABC Electronics • DataCo ML Forecasting + Groq LLM Document Intelligence + Spring Boot Orchestration
+          <span className="app-header-eyebrow">ABC Electronics • Procurement Operations</span>
+          <h1 className="app-title">ProcureAI — Intelligent Supply Chain Automation</h1>
+          <p className="app-subtitle">
+            DataCo Demand & Risk Models • Groq Document Extraction • Spring Boot Workflow Orchestration
           </p>
         </div>
-        <button onClick={refreshAll} style={styles.refreshBtn}>
-          <RefreshCw size={16} /> Sync State
+        <button type="button" onClick={refreshAll} className="btn btn-header">
+          <RefreshCw size={15} aria-hidden="true" /> Sync State
         </button>
       </header>
 
-      {/* Role-Based Navigation */}
-      <nav style={styles.nav}>
+      {/* Role-Based Workflow Navigation */}
+      <nav className="workflow-nav" aria-label="Procurement workflow roles">
         <button
-          style={activeTab === "INVENTORY" ? styles.activeTab : styles.tab}
+          type="button"
+          className={`nav-tab ${activeTab === "INVENTORY" ? "nav-tab--active" : ""}`}
           onClick={() => setActiveTab("INVENTORY")}
+          aria-current={activeTab === "INVENTORY" ? "page" : undefined}
         >
-          <Package size={16} /> 1. Inventory Manager (ML Forecast)
+          <Package size={16} aria-hidden="true" />
+          <span>1. Inventory Manager (ML Forecast)</span>
         </button>
         <button
-          style={activeTab === "PROCUREMENT" ? styles.activeTab : styles.tab}
+          type="button"
+          className={`nav-tab ${activeTab === "PROCUREMENT" ? "nav-tab--active" : ""}`}
           onClick={() => setActiveTab("PROCUREMENT")}
+          aria-current={activeTab === "PROCUREMENT" ? "page" : undefined}
         >
-          <FileText size={16} /> 2. Procurement Officer (AI Quotes)
+          <FileText size={16} aria-hidden="true" />
+          <span>2. Procurement Officer (AI Quotes)</span>
         </button>
         <button
-          style={activeTab === "MANAGER" ? styles.activeTab : styles.tab}
+          type="button"
+          className={`nav-tab ${activeTab === "MANAGER" ? "nav-tab--active" : ""}`}
           onClick={() => setActiveTab("MANAGER")}
+          aria-current={activeTab === "MANAGER" ? "page" : undefined}
         >
-          <CheckCircle2 size={16} /> 3. Purchase Manager (Approvals)
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <span>3. Purchase Manager (Approvals)</span>
         </button>
         <button
-          style={activeTab === "FINANCE" ? styles.activeTab : styles.tab}
+          type="button"
+          className={`nav-tab ${activeTab === "FINANCE" ? "nav-tab--active" : ""}`}
           onClick={() => setActiveTab("FINANCE")}
+          aria-current={activeTab === "FINANCE" ? "page" : undefined}
         >
-          <Truck size={16} /> 4. Logistics & Finance (3-Way Match)
+          <Truck size={16} aria-hidden="true" />
+          <span>4. Logistics & Finance (3-Way Match)</span>
         </button>
       </nav>
 
-      {loading && <div style={styles.loadingBar}>Processing AI / Backend Request...</div>}
+      {loading && (
+        <div className="loading-banner" role="status" aria-live="polite">
+          Processing AI / Backend Request...
+        </div>
+      )}
 
       {/* TAB 1: INVENTORY MANAGER */}
       {activeTab === "INVENTORY" && (
-        <section style={styles.card}>
-          <h2 style={styles.cardTitle}>Warehouse Component Stock & ML Demand Forecasting</h2>
-          {forecastBanner && (
+        <section className="surface-card" aria-labelledby="inventory-heading">
+          <div className="section-header">
+            <div>
+              <h2 id="inventory-heading" className="section-title">
+                Warehouse Component Stock & Inventory Planning
+              </h2>
+              <p className="section-desc">
+                Monitor live component stock levels, run stockout scans, and review transparent reorder-point calculations before raising requisitions.
+              </p>
+            </div>
+          </div>
+
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">Tracked Inventory SKUs</div>
+              <div className="kpi-value">{inventory.length}</div>
+              <div className="kpi-meta">Active warehouse components</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Below Reorder Threshold</div>
+              <div className="kpi-value">{itemsBelowThreshold}</div>
+              <div className="kpi-meta">Current stock &lt; threshold</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Active Scan Source</div>
+              <div className="kpi-value" style={{ fontSize: 15 }}>
+                {fc
+                  ? fc.forecast_source_type === "trained_model_forecast"
+                    ? "Trained Model"
+                    : "Fallback Estimate"
+                  : "Not run yet"}
+              </div>
+              <div className="kpi-meta">{fc ? `SKU: ${fc.sku}` : "Select a SKU to scan"}</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Scan Status</div>
+              <div className="kpi-value" style={{ fontSize: 15 }}>
+                {loading
+                  ? "Scanning..."
+                  : fc
+                  ? fc.stockout_risk
+                    ? "Reorder Triggered"
+                    : "Within Buffer"
+                  : "Ready"}
+              </div>
+              <div className="kpi-meta">
+                {fc
+                  ? fc.confidence_interval_status === "not_available"
+                    ? "Confidence interval: Not available"
+                    : fc.confidence_interval_status
+                  : "Awaiting scan"}
+              </div>
+            </div>
+          </div>
+
+          {fc && (
             <div
-              style={{
-                ...styles.alertBox,
-                backgroundColor: forecastBanner.forecast?.stockout_risk ? "#FEF2F2" : "#ECFDF5",
-                borderColor: forecastBanner.forecast?.stockout_risk ? "#EF4444" : "#10B981",
-              }}
+              role="region"
+              aria-label="Forecast and reorder detail panel"
+              className={`forecast-panel ${
+                fc.stockout_risk ? "forecast-panel--risk" : "forecast-panel--safe"
+              }`}
             >
-              <strong>
-                <Sparkles size={16} style={{ verticalAlign: "middle" }} /> ML Forecast Output (
-                {forecastBanner.forecast?.sku}):
-              </strong>{" "}
-              {forecastBanner.forecast?.explanation}
+              <div className="forecast-panel-header">
+                <div className="forecast-panel-title">
+                  <Sparkles size={16} aria-hidden="true" />
+                  <span>Forecast & Reorder Plan ({fc.sku})</span>
+                  <span
+                    className={`badge ${
+                      fc.forecast_source_type === "trained_model_forecast"
+                        ? "badge-info"
+                        : "badge-warning"
+                    }`}
+                  >
+                    {fc.forecast_source_type === "trained_model_forecast"
+                      ? "Trained Model Forecast"
+                      : "Fallback / Demo Estimate"}
+                  </span>
+                  <span
+                    className={`badge ${
+                      fc.stockout_risk ? "badge-danger" : "badge-success"
+                    }`}
+                  >
+                    {fc.stockout_risk ? "Reorder Recommended" : "No Reorder Needed"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setForecastBanner(null)}
+                  className="btn btn-ghost"
+                >
+                  Dismiss
+                </button>
+              </div>
+
+              <p className="forecast-explanation">{fc.explanation}</p>
+
+              {fc.sku_supported_in_model === false && (
+                <div className="warning-callout" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                  <div>
+                    <strong>Unsupported SKU in Model:</strong> <code>{fc.sku}</code> is not in the
+                    trained SKU map; results use fallback baseline encoding without SKU-specific calibration.
+                  </div>
+                </div>
+              )}
+
+              <div className="metrics-grid">
+                <div className="metric-tile">
+                  <div className="metric-label">Current Stock</div>
+                  <div className="metric-value">{fc.current_stock} units</div>
+                  <div className="metric-sub">On-hand warehouse inventory</div>
+                </div>
+                <div className="metric-tile">
+                  <div className="metric-label">Predicted Daily Demand</div>
+                  <div className="metric-value">{fc.predicted_daily_demand} / day</div>
+                  <div className="metric-sub">Method: {fc.forecast_method || "point_forecast"}</div>
+                </div>
+                <div className="metric-tile">
+                  <div className="metric-label">Est. Days Remaining</div>
+                  <div className="metric-value">
+                    {fc.estimated_days_until_stockout !== null &&
+                    fc.estimated_days_until_stockout !== undefined
+                      ? `${fc.estimated_days_until_stockout} days`
+                      : "Not available (0 demand)"}
+                  </div>
+                  <div className="metric-sub">Current stock / daily demand</div>
+                </div>
+                <div className="metric-tile">
+                  <div className="metric-label">Lead-Time Demand & Safety Stock</div>
+                  <div className="metric-value">
+                    {fc.expected_demand_during_lead_time} + {fc.safety_stock} units
+                  </div>
+                  <div className="metric-sub">
+                    {fc.supplier_lead_time_days}d lead time + buffer
+                  </div>
+                </div>
+                <div className="metric-tile">
+                  <div className="metric-label">Reorder Point (ROP)</div>
+                  <div className="metric-value">{fc.reorder_point} units</div>
+                  <div className="metric-sub">
+                    {fc.at_or_below_reorder_point ? "At or below ROP" : "Above ROP"}
+                  </div>
+                </div>
+                <div className="metric-tile">
+                  <div className="metric-label">Recommended Order Qty</div>
+                  <div className="metric-value">{fc.recommended_reorder_quantity} units</div>
+                  <div className="metric-sub">
+                    Target ({fc.target_coverage_days}d): {fc.target_stock_level} | Base: {fc.base_order_quantity} | Confidence:{" "}
+                    {fc.confidence_interval_status === "not_available"
+                      ? "Not available"
+                      : fc.confidence_interval_status || "Not available"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="forecast-notes">
+                {fc.safety_stock_basis && (
+                  <div>
+                    <strong>Safety Stock Basis:</strong> {fc.safety_stock_basis}
+                  </div>
+                )}
+
+                {Array.isArray(fc.ordering_adjustments_applied) &&
+                  fc.ordering_adjustments_applied.length > 0 && (
+                    <div style={{ marginTop: 4 }}>
+                      <strong>Order Quantity Adjustments:</strong>{" "}
+                      {fc.ordering_adjustments_applied.join(" ")}
+                    </div>
+                  )}
+
+                {Array.isArray(fc.assumptions_and_warnings) &&
+                  fc.assumptions_and_warnings.length > 0 && (
+                    <ul>
+                      {fc.assumptions_and_warnings.map((note: string, i: number) => (
+                        <li key={i}>{note}</li>
+                      ))}
+                    </ul>
+                  )}
+              </div>
+
               {forecastBanner.auto_requisition_created && (
-                <div style={{ marginTop: 6, fontWeight: 600, color: "#B91C1C" }}>
-                  Auto-Created Purchase Requisition #{forecastBanner.requisition?.id} (Routed to:{" "}
-                  {forecastBanner.requisition?.requiredApproverRole})
+                <div className="requisition-callout">
+                  Draft Requisition #{forecastBanner.requisition?.id} created (Status:{" "}
+                  {forecastBanner.requisition?.status}, Routed to:{" "}
+                  {forecastBanner.requisition?.requiredApproverRole}) — review quotes & approve manually before any PO is sent.
                 </div>
               )}
             </div>
           )}
 
-          <table style={styles.table}>
-            <thead>
-              <tr>
-                <th style={styles.th}>SKU</th>
-                <th style={styles.th}>Component</th>
-                <th style={styles.th}>Current Stock</th>
-                <th style={styles.th}>Reorder Threshold</th>
-                <th style={styles.th}>Avg Daily Usage</th>
-                <th style={styles.th}>ML Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {inventory.map((item) => {
-                const low = item.currentStock < item.reorderThreshold;
-                return (
-                  <tr key={item.id}>
-                    <td style={styles.td}><code>{item.sku}</code></td>
-                    <td style={styles.td}>{item.name}</td>
-                    <td style={{ ...styles.td, color: low ? "#DC2626" : "#059669", fontWeight: 700 }}>
-                      {item.currentStock} units {low && <AlertTriangle size={14} />}
-                    </td>
-                    <td style={styles.td}>{item.reorderThreshold} units</td>
-                    <td style={styles.td}>{item.avgDailyConsumption} / day</td>
-                    <td style={styles.td}>
-                      <button style={styles.primaryBtn} onClick={() => handleRunForecast(item.sku)}>
-                        Run ML Stockout Scan
-                      </button>
+          <div className="empty-state-box" role="note">
+            <BarChart3 size={18} style={{ color: "#475569", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+            <div>
+              <p className="empty-state-title">Demand Trend Visualization</p>
+              <p className="empty-state-text">
+                Demand history is not available yet. Forecast details are based on the inputs shown below.
+              </p>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>Component</th>
+                  <th>Current Stock</th>
+                  <th>Reorder Threshold</th>
+                  <th>Avg Daily Usage</th>
+                  <th>Status</th>
+                  <th>ML Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {inventory.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: "center", color: "#475569", padding: 24 }}>
+                      No inventory items loaded. Click <strong>Sync State</strong> to refresh from the backend.
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                ) : (
+                  inventory.map((item) => {
+                    const low = item.currentStock < item.reorderThreshold;
+                    const statusBadge = getInventoryRowStatus(item);
+                    return (
+                      <tr key={item.id}>
+                        <td>
+                          <code>{item.sku}</code>
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{item.name}</td>
+                        <td style={{ color: low ? "#b91c1c" : "#065f46", fontWeight: 700 }}>
+                          {item.currentStock} units{" "}
+                          {low && (
+                            <AlertTriangle
+                              size={14}
+                              style={{ verticalAlign: "text-bottom" }}
+                              aria-label="Below reorder threshold"
+                            />
+                          )}
+                        </td>
+                        <td>{item.reorderThreshold} units</td>
+                        <td>{item.avgDailyConsumption} / day</td>
+                        <td>
+                          <span className={statusBadge.className}>{statusBadge.label}</span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => handleRunForecast(item.sku)}
+                          >
+                            Run ML Stockout Scan
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
       {/* TAB 2: PROCUREMENT OFFICER */}
       {activeTab === "PROCUREMENT" && (
-        <section style={styles.card}>
-          <h2 style={styles.cardTitle}>AI Quotation Extraction & Explainable Supplier Ranking</h2>
-          <div style={{ display: "flex", gap: 16, alignItems: "center", marginBottom: 20 }}>
-            <label>
-              <strong>Select Requisition: </strong>
+        <section className="surface-card" aria-labelledby="procurement-heading">
+          <div className="section-header">
+            <div>
+              <h2 id="procurement-heading" className="section-title">
+                AI Quotation Extraction & Explainable Supplier Ranking
+              </h2>
+              <p className="section-desc">
+                Select an open purchase requisition, upload supplier PDF quotes for structured extraction, review/verify extracted figures, and route the recommended bid for approval.
+              </p>
+            </div>
+          </div>
+
+          <div className="toolbar">
+            <label className="inline-field">
+              <span>Select Requisition:</span>
               <select
                 value={selectedReqId || ""}
                 onChange={(e) => setSelectedReqId(Number(e.target.value))}
-                style={styles.select}
+                className="form-control"
               >
                 {requisitions.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -379,259 +705,503 @@ export default function App() {
               </select>
             </label>
 
-            <label style={styles.uploadBtn}>
-              <Upload size={16} /> Upload Supplier PDF Quote
-              <input type="file" accept=".pdf" onChange={handleUploadPdf} style={{ display: "none" }} />
+            <label className="btn btn-dark">
+              <Upload size={15} aria-hidden="true" />
+              <span>Upload Supplier PDF Quote</span>
+              <input
+                type="file"
+                accept=".pdf"
+                onChange={handleUploadPdf}
+                style={{ display: "none" }}
+              />
             </label>
           </div>
 
+          {quoteDraft && (
+            <form
+              onSubmit={handleConfirmDraft}
+              className="surface-card"
+              style={{ marginBottom: 20, background: "#f8fafc" }}
+            >
+              <div className="forecast-panel-header" style={{ marginBottom: 12 }}>
+                <div>
+                  <h3 className="section-title" style={{ fontSize: 16 }}>
+                    Review Extracted Quotation Before Saving
+                  </h3>
+                  <p className="section-desc">
+                    Source PDF: <strong>{quoteDraft.originalFileName || "Uploaded PDF"}</strong> — verify or edit any field before saving.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setQuoteDraft(null)}
+                >
+                  Discard Draft
+                </button>
+              </div>
+
+              {quoteDraft.missingFields.length > 0 && (
+                <div className="warning-callout" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                  <div>
+                    <strong>Missing or Needs Review:</strong> {quoteDraft.missingFields.join(", ")}
+                  </div>
+                </div>
+              )}
+
+              {mathMismatch && computedTotal !== null && (
+                <div className="warning-callout" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                  <div style={{ flex: 1 }}>
+                    <strong>Total Mismatch:</strong> {qtyNum} × ₹{priceNum} = <strong>₹{computedTotal}</strong>, but Total Price is <strong>₹{totalNum}</strong>.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-warning"
+                    onClick={() => setQuoteDraft({ ...quoteDraft, totalPrice: computedTotal })}
+                  >
+                    Set Total to ₹{computedTotal}
+                  </button>
+                </div>
+              )}
+
+              {quoteDraft.validationWarnings.map((w: string, i: number) => (
+                <div key={i} className="alert-banner alert-banner--warning" style={{ marginBottom: 10 }}>
+                  {w}
+                </div>
+              ))}
+
+              <div className="form-grid">
+                <label className="field-label">
+                  <span>Supplier Name *</span>
+                  <input
+                    required
+                    className="form-control"
+                    value={quoteDraft.supplierName}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, supplierName: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>Product / Item</span>
+                  <input
+                    className="form-control"
+                    value={quoteDraft.productName}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, productName: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>Quantity *</span>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    className="form-control"
+                    value={quoteDraft.quantity}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, quantity: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>Unit Price (₹) *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0.01}
+                    required
+                    className="form-control"
+                    value={quoteDraft.unitPrice}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, unitPrice: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>Total Price (₹) *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0.01}
+                    required
+                    className="form-control"
+                    value={quoteDraft.totalPrice}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, totalPrice: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>Delivery Days *</span>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    className="form-control"
+                    value={quoteDraft.deliveryDays}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, deliveryDays: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  <span>Payment Terms</span>
+                  <input
+                    className="form-control"
+                    value={quoteDraft.paymentTerms}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, paymentTerms: e.target.value })}
+                  />
+                </label>
+              </div>
+
+              <div className="action-group" style={{ marginTop: 14 }}>
+                <button type="submit" className="btn btn-success">
+                  Confirm & Save Quotation
+                </button>
+              </div>
+            </form>
+          )}
+
           {quotations.length === 0 ? (
-            <p style={{ color: "#64748B" }}>
-              No quotations uploaded yet for this requisition. Upload the sample PDFs from{" "}
-              <code>ai-ml-service/sample_quotes/</code> to see Groq LLM extraction + ML ranking.
-            </p>
+            <div className="empty-state-box">
+              <Info size={18} style={{ color: "#475569", flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+              <div>
+                <p className="empty-state-title">No quotations uploaded for this requisition yet</p>
+                <p className="empty-state-text">
+                  Upload sample PDFs from <code>ai-ml-service/sample_quotes/</code> to run Groq LLM extraction, review fields, and rank suppliers.
+                </p>
+              </div>
+            </div>
           ) : (
-            <table style={styles.table}>
-              <thead>
-                <tr>
-                  <th style={styles.th}>Rank</th>
-                  <th style={styles.th}>Supplier</th>
-                  <th style={styles.th}>Unit Price</th>
-                  <th style={styles.th}>Total Price</th>
-                  <th style={styles.th}>Lead Time</th>
-                  <th style={styles.th}>AI Overall Score</th>
-                  <th style={styles.th}>Explainable AI Reasoning</th>
-                  <th style={styles.th}>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {quotations.map((q, idx) => (
-                  <tr key={q.id} style={idx === 0 ? { backgroundColor: "#F0FDF4" } : {}}>
-                    <td style={styles.td}><strong>#{idx + 1}</strong></td>
-                    <td style={styles.td}>{q.supplier?.name}</td>
-                    <td style={styles.td}>₹{q.unitPrice}</td>
-                    <td style={styles.td}>₹{q.totalPrice}</td>
-                    <td style={styles.td}>{q.deliveryDays} days</td>
-                    <td style={styles.td}>
-                      <span style={styles.scoreBadge}>{q.aiOverallScore} / 100</span>
-                    </td>
-                    <td style={{ ...styles.td, fontSize: 13 }}>{q.aiRecommendationReason}</td>
-                    <td style={styles.td}>
-                      {q.isSelected ? (
-                        <span style={{ color: "#059669", fontWeight: 700 }}>Selected</span>
-                      ) : (
-                        <button
-                          style={styles.primaryBtn}
-                          onClick={() => handleSubmitForApproval(q.id)}
-                        >
-                          Select & Route
-                        </button>
-                      )}
-                    </td>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Supplier</th>
+                    <th>Unit Price</th>
+                    <th>Total Price</th>
+                    <th>Lead Time</th>
+                    <th>AI Overall Score</th>
+                    <th>Explainable AI Reasoning</th>
+                    <th>Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {quotations.map((q, idx) => (
+                    <tr key={q.id} className={idx === 0 ? "row-highlight" : undefined}>
+                      <td>
+                        <strong>#{idx + 1}</strong>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{q.supplier?.name}</td>
+                      <td>₹{q.unitPrice}</td>
+                      <td>₹{q.totalPrice}</td>
+                      <td>{q.deliveryDays} days</td>
+                      <td>
+                        <span className="badge badge-info">{q.aiOverallScore} / 100</span>
+                      </td>
+                      <td style={{ fontSize: 13, color: "#334155" }}>{q.aiRecommendationReason}</td>
+                      <td>
+                        {q.isSelected ? (
+                          <span className="badge badge-success">Selected</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => handleSubmitForApproval(q.id)}
+                          >
+                            Select & Route
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
       )}
 
       {/* TAB 3: PURCHASE MANAGER */}
       {activeTab === "MANAGER" && (
-        <section style={styles.card}>
-          <h2 style={styles.cardTitle}>Rule-Based Purchase Approval Inbox</h2>
-          <table style={styles.table}>
-            <thead>
-              <tr>
-                <th style={styles.th}>PR ID</th>
-                <th style={styles.th}>Item</th>
-                <th style={styles.th}>Qty</th>
-                <th style={styles.th}>Total Value</th>
-                <th style={styles.th}>Required Approver Tier</th>
-                <th style={styles.th}>Status</th>
-                <th style={styles.th}>Decision</th>
-              </tr>
-            </thead>
-            <tbody>
-              {requisitions.map((r) => (
-                <tr key={r.id}>
-                  <td style={styles.td}>#{r.id}</td>
-                  <td style={styles.td}>{r.item?.name}</td>
-                  <td style={styles.td}>{r.requestedQuantity}</td>
-                  <td style={styles.td}>₹{r.estimatedTotalAmount}</td>
-                  <td style={styles.td}><code>{r.requiredApproverRole}</code></td>
-                  <td style={styles.td}>{r.status}</td>
-                  <td style={styles.td}>
-                    {r.status === "PENDING_APPROVAL" ? (
-                      <button style={styles.approveBtn} onClick={() => handleApprovePO(r.id)}>
-                        Approve & Issue PO
-                      </button>
-                    ) : (
-                      <span style={{ color: "#64748B" }}>{r.status}</span>
-                    )}
-                  </td>
+        <section className="surface-card" aria-labelledby="manager-heading">
+          <div className="section-header">
+            <div>
+              <h2 id="manager-heading" className="section-title">
+                Rule-Based Purchase Approval Inbox
+              </h2>
+              <p className="section-desc">
+                Review routed purchase requisitions, verify approver tier thresholds, and issue purchase orders manually.
+              </p>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>PR ID</th>
+                  <th>Item</th>
+                  <th>Qty</th>
+                  <th>Total Value</th>
+                  <th>Required Approver Tier</th>
+                  <th>Status</th>
+                  <th>Decision</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {requisitions.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: "center", color: "#475569", padding: 24 }}>
+                      No purchase requisitions found.
+                    </td>
+                  </tr>
+                ) : (
+                  requisitions.map((r) => (
+                    <tr key={r.id}>
+                      <td>
+                        <strong>#{r.id}</strong>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{r.item?.name}</td>
+                      <td>{r.requestedQuantity}</td>
+                      <td>₹{r.estimatedTotalAmount}</td>
+                      <td>
+                        <code>{r.requiredApproverRole}</code>
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            r.status === "CONVERTED_TO_PO"
+                              ? "badge-success"
+                              : r.status === "PENDING_APPROVAL"
+                              ? "badge-warning"
+                              : "badge-neutral"
+                          }`}
+                        >
+                          {r.status}
+                        </span>
+                      </td>
+                      <td>
+                        {r.status === "PENDING_APPROVAL" ? (
+                          <button
+                            type="button"
+                            className="btn btn-success"
+                            onClick={() => handleApprovePO(r.id)}
+                          >
+                            Approve & Issue PO
+                          </button>
+                        ) : (
+                          <span style={{ color: "#475569", fontSize: 13 }}>{r.status}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
       {/* TAB 4: LOGISTICS & FINANCE */}
       {activeTab === "FINANCE" && (
-        <div style={{ display: "grid", gap: 20 }}>
-          <section style={styles.card}>
-            <h2 style={styles.cardTitle}>Active Purchase Orders & Redis-Idempotent Shipment Webhooks</h2>
+        <div className="section-stack">
+          <section className="surface-card" aria-labelledby="logistics-heading">
+            <div className="section-header">
+              <div>
+                <h2 id="logistics-heading" className="section-title">
+                  Active Purchase Orders & Redis-Idempotent Shipment Webhooks
+                </h2>
+                <p className="section-desc">
+                  Simulate carrier delay webhooks and verify Redis event deduplication across active purchase orders.
+                </p>
+              </div>
+            </div>
+
             {webhookBanner && (
               <div
-                style={{
-                  ...styles.alertBox,
-                  backgroundColor: webhookBanner.status === "DUPLICATE_IGNORED" ? "#F1F5F9" : "#FFFBEB",
-                  borderColor: webhookBanner.status === "DUPLICATE_IGNORED" ? "#64748B" : "#F59E0B",
-                }}
+                role="status"
+                className={`alert-banner ${
+                  webhookBanner.status === "DUPLICATE_IGNORED"
+                    ? "alert-banner--neutral"
+                    : "alert-banner--warning"
+                }`}
               >
                 <strong>Webhook Response ({webhookBanner.status}):</strong>{" "}
                 {webhookBanner.message || webhookBanner.suggested_supplier_email}
               </div>
             )}
-            <table style={styles.table}>
-              <thead>
-                <tr>
-                  <th style={styles.th}>PO Number</th>
-                  <th style={styles.th}>Supplier</th>
-                  <th style={styles.th}>Total Amount</th>
-                  <th style={styles.th}>Expected Delivery</th>
-                  <th style={styles.th}>Status</th>
-                  <th style={styles.th}>Simulate Carrier Event</th>
-                </tr>
-              </thead>
-              <tbody>
-                {purchaseOrders.map((po) => (
-                  <tr key={po.id}>
-                    <td style={styles.td}><strong>{po.poNumber}</strong></td>
-                    <td style={styles.td}>{po.supplier?.name}</td>
-                    <td style={styles.td}>₹{po.totalAmount}</td>
-                    <td style={styles.td}>{po.expectedDeliveryDate}</td>
-                    <td style={styles.td}>{po.status}</td>
-                    <td style={styles.td}>
-                      <button
-                        style={styles.warnBtn}
-                        onClick={() => handleSimulateDelayWebhook(po.poNumber, false)}
-                      >
-                        Trigger Delay Alert
-                      </button>{" "}
-                      <button
-                        style={styles.secondaryBtn}
-                        onClick={() => handleSimulateDelayWebhook(po.poNumber, true)}
-                      >
-                        Test Redis Deduplication
-                      </button>
-                    </td>
+
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>PO Number</th>
+                    <th>Supplier</th>
+                    <th>Total Amount</th>
+                    <th>Expected Delivery</th>
+                    <th>Status</th>
+                    <th>Simulate Carrier Event</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {purchaseOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: "center", color: "#475569", padding: 24 }}>
+                        No purchase orders issued yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    purchaseOrders.map((po) => (
+                      <tr key={po.id}>
+                        <td>
+                          <strong>{po.poNumber}</strong>
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{po.supplier?.name}</td>
+                        <td>₹{po.totalAmount}</td>
+                        <td>{po.expectedDeliveryDate}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              po.status === "DELAYED"
+                                ? "badge-warning"
+                                : po.status === "DELIVERED" || po.status === "CLOSED"
+                                ? "badge-success"
+                                : "badge-info"
+                            }`}
+                          >
+                            {po.status}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="action-group">
+                            <button
+                              type="button"
+                              className="btn btn-warning"
+                              onClick={() => handleSimulateDelayWebhook(po.poNumber, false)}
+                            >
+                              Trigger Delay Alert
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              onClick={() => handleSimulateDelayWebhook(po.poNumber, true)}
+                            >
+                              Test Redis Deduplication
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </section>
 
-          <section style={styles.card}>
-            <h2 style={styles.cardTitle}>
-              <ShieldCheck size={18} style={{ verticalAlign: "middle" }} /> Automated 3-Way Invoice Matching
-            </h2>
-            <form onSubmit={handleThreeWayMatch} style={styles.formGrid}>
-              <label>
-                PO Number
+          <section className="surface-card" aria-labelledby="finance-heading">
+            <div className="section-header">
+              <div>
+                <h2 id="finance-heading" className="section-title">
+                  <ShieldCheck size={18} aria-hidden="true" />
+                  <span>Automated 3-Way Invoice Matching</span>
+                </h2>
+                <p className="section-desc">
+                  Reconcile Purchase Order, Goods Receipt, and Supplier Invoice quantities and totals before updating warehouse stock.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleThreeWayMatch} className="form-grid">
+              <label className="field-label">
+                <span>PO Number</span>
                 <input
-                  style={styles.input}
+                  className="form-control"
                   value={matchForm.po_number}
                   onChange={(e) => setMatchForm({ ...matchForm, po_number: e.target.value })}
                 />
               </label>
-              <label>
-                Goods Received Qty
+              <label className="field-label">
+                <span>Goods Received Qty</span>
                 <input
                   type="number"
-                  style={styles.input}
+                  className="form-control"
                   value={matchForm.received_quantity}
                   onChange={(e) =>
                     setMatchForm({ ...matchForm, received_quantity: Number(e.target.value) })
                   }
                 />
               </label>
-              <label>
-                Invoice Number
+              <label className="field-label">
+                <span>Invoice Number</span>
                 <input
-                  style={styles.input}
+                  className="form-control"
                   value={matchForm.invoice_number}
                   onChange={(e) => setMatchForm({ ...matchForm, invoice_number: e.target.value })}
                 />
               </label>
-              <label>
-                Invoice Billed Qty
+              <label className="field-label">
+                <span>Invoice Billed Qty</span>
                 <input
                   type="number"
-                  style={styles.input}
+                  className="form-control"
                   value={matchForm.invoice_quantity}
                   onChange={(e) =>
                     setMatchForm({ ...matchForm, invoice_quantity: Number(e.target.value) })
                   }
                 />
               </label>
-              <label>
-                Invoice Unit Price (₹)
+              <label className="field-label">
+                <span>Invoice Unit Price (₹)</span>
                 <input
                   type="number"
-                  style={styles.input}
+                  className="form-control"
                   value={matchForm.invoice_unit_price}
                   onChange={(e) =>
                     setMatchForm({ ...matchForm, invoice_unit_price: Number(e.target.value) })
                   }
                 />
               </label>
-              <label>
-                Invoice Total (₹)
+              <label className="field-label">
+                <span>Invoice Total (₹)</span>
                 <input
                   type="number"
-                  style={styles.input}
+                  className="form-control"
                   value={matchForm.invoice_total_amount}
                   onChange={(e) =>
                     setMatchForm({ ...matchForm, invoice_total_amount: Number(e.target.value) })
                   }
                 />
               </label>
-              <button type="submit" style={styles.approveBtn}>
+              <button type="submit" className="btn btn-success">
                 Verify 3-Way Match & Update Stock
               </button>
             </form>
 
             {invoices.length > 0 && (
-              <table style={{ ...styles.table, marginTop: 16 }}>
-                <thead>
-                  <tr>
-                    <th style={styles.th}>Invoice #</th>
-                    <th style={styles.th}>PO #</th>
-                    <th style={styles.th}>Match Status</th>
-                    <th style={styles.th}>Audit Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invoices.map((inv) => (
-                    <tr key={inv.id}>
-                      <td style={styles.td}>{inv.invoiceNumber}</td>
-                      <td style={styles.td}>{inv.purchaseOrder?.poNumber}</td>
-                      <td
-                        style={{
-                          ...styles.td,
-                          fontWeight: 700,
-                          color: inv.matchStatus === "MATCHED" ? "#059669" : "#DC2626",
-                        }}
-                      >
-                        {inv.matchStatus}
-                      </td>
-                      <td style={styles.td}>{inv.discrepancyNotes}</td>
+              <div className="table-wrap" style={{ marginTop: 18 }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Invoice #</th>
+                      <th>PO #</th>
+                      <th>Match Status</th>
+                      <th>Audit Notes</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {invoices.map((inv) => (
+                      <tr key={inv.id}>
+                        <td style={{ fontWeight: 600 }}>{inv.invoiceNumber}</td>
+                        <td>{inv.purchaseOrder?.poNumber}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              inv.matchStatus === "MATCHED" ? "badge-success" : "badge-danger"
+                            }`}
+                          >
+                            {inv.matchStatus}
+                          </span>
+                        </td>
+                        <td>{inv.discrepancyNotes}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </section>
         </div>
@@ -639,30 +1209,3 @@ export default function App() {
     </div>
   );
 }
-
-const styles: Record<string, React.CSSProperties> = {
-  page: { fontFamily: "Inter, system-ui, sans-serif", maxWidth: 1200, margin: "0 auto", padding: 24, color: "#0F172A", backgroundColor: "#F8FAFC", minHeight: "100vh" },
-  header: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, backgroundColor: "#0F172A", color: "#FFF", padding: "20px 24px", borderRadius: 12 },
-  title: { margin: 0, fontSize: 22 },
-  subtitle: { margin: "4px 0 0", fontSize: 13, color: "#94A3B8" },
-  nav: { display: "flex", gap: 10, marginBottom: 20, flexWrap: "wrap" },
-  tab: { display: "flex", alignItems: "center", gap: 6, padding: "10px 16px", borderRadius: 8, border: "1px solid #CBD5E1", backgroundColor: "#FFF", cursor: "pointer", fontWeight: 500 },
-  activeTab: { display: "flex", alignItems: "center", gap: 6, padding: "10px 16px", borderRadius: 8, border: "1px solid #2563EB", backgroundColor: "#2563EB", color: "#FFF", cursor: "pointer", fontWeight: 600 },
-  card: { backgroundColor: "#FFF", padding: 24, borderRadius: 12, boxShadow: "0 1px 3px rgba(0,0,0,0.08)" },
-  cardTitle: { marginTop: 0, fontSize: 18, marginBottom: 16 },
-  table: { width: "100%", borderCollapse: "collapse", textAlign: "left" },
-  th: { padding: "10px 12px", borderBottom: "2px solid #E2E8F0", fontSize: 13, color: "#475569" },
-  td: { padding: "12px", borderBottom: "1px solid #F1F5F9", fontSize: 14 },
-  primaryBtn: { backgroundColor: "#2563EB", color: "#FFF", border: "none", padding: "7px 12px", borderRadius: 6, cursor: "pointer", fontWeight: 500 },
-  approveBtn: { backgroundColor: "#059669", color: "#FFF", border: "none", padding: "8px 14px", borderRadius: 6, cursor: "pointer", fontWeight: 600 },
-  warnBtn: { backgroundColor: "#D97706", color: "#FFF", border: "none", padding: "6px 10px", borderRadius: 6, cursor: "pointer", fontSize: 12 },
-  secondaryBtn: { backgroundColor: "#475569", color: "#FFF", border: "none", padding: "6px 10px", borderRadius: 6, cursor: "pointer", fontSize: 12 },
-  refreshBtn: { display: "flex", alignItems: "center", gap: 6, backgroundColor: "#1E293B", color: "#FFF", border: "1px solid #334155", padding: "8px 14px", borderRadius: 8, cursor: "pointer" },
-  uploadBtn: { display: "inline-flex", alignItems: "center", gap: 6, backgroundColor: "#0F172A", color: "#FFF", padding: "8px 14px", borderRadius: 6, cursor: "pointer", fontWeight: 500 },
-  select: { padding: "8px 12px", borderRadius: 6, border: "1px solid #CBD5E1", marginLeft: 8 },
-  scoreBadge: { backgroundColor: "#DBEAFE", color: "#1E40AF", padding: "4px 8px", borderRadius: 6, fontWeight: 700 },
-  alertBox: { padding: 14, borderRadius: 8, border: "1px solid", marginBottom: 16, fontSize: 14 },
-  loadingBar: { backgroundColor: "#EFF6FF", color: "#1D4ED8", padding: "8px 14px", borderRadius: 6, marginBottom: 14, fontWeight: 600 },
-  formGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, alignItems: "end" },
-  input: { display: "block", width: "100%", padding: "8px", marginTop: 4, borderRadius: 6, border: "1px solid #CBD5E1", boxSizing: "border-box" },
-};

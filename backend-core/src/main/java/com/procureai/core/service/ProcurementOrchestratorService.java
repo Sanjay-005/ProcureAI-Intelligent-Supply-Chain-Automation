@@ -5,8 +5,11 @@ import com.procureai.core.dto.ProcurementDtos.*;
 import com.procureai.core.model.*;
 import com.procureai.core.repository.*;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.Resource;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.LinkedMultiValueMap;
@@ -16,6 +19,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -34,6 +40,9 @@ public class ProcurementOrchestratorService {
     private final RestClient aiRestClient;
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
+
+    private static final Path QUOTATION_ROOT = Path.of("uploads", "quotations").toAbsolutePath().normalize();
+    private static final Path STAGED_ROOT = QUOTATION_ROOT.resolve("staged").normalize();
 
     public ProcurementOrchestratorService(
             InventoryItemRepository inventoryRepo,
@@ -136,20 +145,105 @@ public class ProcurementOrchestratorService {
         }
     }
 
-    @Transactional
-    public List<Quotation> uploadAndRankQuotation(Integer requisitionId, MultipartFile file) throws IOException {
+    private boolean isComponentMatchingRequisition(String extractedProductName, PurchaseRequisition pr) {
+        if (extractedProductName == null || extractedProductName.isBlank() || pr == null || pr.getItem() == null) {
+            return false;
+        }
+        String extracted = extractedProductName.toLowerCase(Locale.ROOT);
+        String itemName = pr.getItem().getName() != null ? pr.getItem().getName().toLowerCase(Locale.ROOT) : "";
+        String sku = pr.getItem().getSku() != null ? pr.getItem().getSku().toLowerCase(Locale.ROOT) : "";
+
+        if (!sku.isBlank() && extracted.contains(sku)) {
+            return true;
+        }
+
+        String[][] groups = {
+            {"battery", "li-ion", "wh"},
+            {"ssd", "nvme"},
+            {"processor", "cpu", "core i7", "intel"},
+            {"display", "oled", "lcd", "fhd", "panel"}
+        };
+
+        for (String[] group : groups) {
+            boolean quoteHasKeyword = false;
+            boolean reqHasKeyword = false;
+            for (String kw : group) {
+                if (extracted.contains(kw)) quoteHasKeyword = true;
+                if (itemName.contains(kw)) reqHasKeyword = true;
+            }
+            if (quoteHasKeyword && reqHasKeyword) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String sanitizePdfFileName(String rawName) {
+        String baseName = Path.of(rawName != null && !rawName.isBlank() ? rawName : "quote.pdf")
+                .getFileName()
+                .toString()
+                .replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!baseName.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+            throw new IllegalArgumentException("Only .pdf quotation files are supported.");
+        }
+        return baseName;
+    }
+
+    private Path resolveSafeStagedPdf(String draftId) {
+        if (draftId == null || draftId.isBlank()) {
+            return null;
+        }
+        String cleanId = draftId.replaceAll("[^a-zA-Z0-9-]", "");
+        if (cleanId.isBlank()) {
+            throw new IllegalArgumentException("Invalid quotation draft ID.");
+        }
+        Path stagedFile = STAGED_ROOT.resolve(cleanId + ".pdf").normalize();
+        if (!stagedFile.startsWith(STAGED_ROOT)) {
+            throw new SecurityException("Invalid staged quotation path.");
+        }
+        return stagedFile;
+    }
+
+    private Path promoteStagedPdf(String draftId) throws IOException {
+        Path stagedFile = resolveSafeStagedPdf(draftId);
+        if (stagedFile == null || !Files.exists(stagedFile)) {
+            return null;
+        }
+        Files.createDirectories(QUOTATION_ROOT);
+        Path finalFile = QUOTATION_ROOT.resolve(stagedFile.getFileName().toString()).normalize();
+        if (!finalFile.startsWith(QUOTATION_ROOT)) {
+            throw new SecurityException("Invalid quotation storage path.");
+        }
+        Files.move(stagedFile, finalFile, StandardCopyOption.REPLACE_EXISTING);
+        return finalFile;
+    }
+
+    public QuotationPreviewDto extractQuotationPreview(Integer requisitionId, MultipartFile file) throws IOException {
         PurchaseRequisition pr = requisitionRepo.findById(requisitionId)
                 .orElseThrow(() -> new IllegalArgumentException("Requisition not found: " + requisitionId));
 
         if ("CONVERTED_TO_PO".equals(pr.getStatus())) {
             throw new IllegalStateException("Requisition #" + requisitionId + " is already converted to a Purchase Order.");
         }
+        if (file == null || file.isEmpty()) {
+            throw new IllegalArgumentException("Uploaded PDF file must not be empty.");
+        }
 
+        String safeFileName = sanitizePdfFileName(file.getOriginalFilename());
+        Files.createDirectories(STAGED_ROOT);
+        String draftId = UUID.randomUUID().toString();
+        Path stagedFile = STAGED_ROOT.resolve(draftId + ".pdf").normalize();
+        if (!stagedFile.startsWith(STAGED_ROOT)) {
+            throw new SecurityException("Invalid staged quotation path.");
+        }
+        file.transferTo(stagedFile.toFile());
+
+        byte[] pdfBytes = Files.readAllBytes(stagedFile);
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
-        body.add("file", new ByteArrayResource(file.getBytes()) {
+        body.add("file", new ByteArrayResource(pdfBytes) {
             @Override
             public String getFilename() {
-                return file.getOriginalFilename() != null ? file.getOriginalFilename() : "quote.pdf";
+                return safeFileName;
             }
         });
 
@@ -160,45 +254,169 @@ public class ProcurementOrchestratorService {
                 .retrieve()
                 .body(String.class);
 
-ExtractedQuotationDto extracted = objectMapper.readValue(rawExtract, ExtractedQuotationDto.class);
+        ExtractedQuotationDto extracted = objectMapper.readValue(rawExtract, ExtractedQuotationDto.class);
 
-        String expectedItem = pr.getItem().getName().toLowerCase();
-        String extractedItem = extracted.getProductName() != null ? extracted.getProductName().toLowerCase() : "";
-        boolean itemMatches = extractedItem.contains("battery") && expectedItem.contains("battery")
-                || extractedItem.contains("processor") && expectedItem.contains("processor")
-                || extractedItem.contains("ssd") && expectedItem.contains("ssd")
-                || extractedItem.contains(pr.getItem().getSku().toLowerCase());
+        List<String> missingFields = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
 
-        if (!itemMatches) {
-            throw new IllegalArgumentException(
-                    "Uploaded PDF is for '" + extracted.getProductName()
-                    + "', which does not match Requisition #" + requisitionId + " (" + pr.getItem().getName() + ").");
+        String supplierName = extracted.getSupplierName() != null ? extracted.getSupplierName().trim() : null;
+        String productName = extracted.getProductName() != null ? extracted.getProductName().trim() : null;
+        Integer qty = extracted.getQuantity();
+        BigDecimal unitPrice = extracted.getUnitPrice();
+        BigDecimal totalPrice = extracted.getTotalPrice();
+        Integer deliveryDays = extracted.getDeliveryDays();
+        String paymentTerms = extracted.getPaymentTerms() != null ? extracted.getPaymentTerms().trim() : null;
+
+        if (supplierName == null || supplierName.isBlank()) {
+            missingFields.add("supplierName");
+            warnings.add("Supplier name was not clearly extracted; enter or verify before saving.");
+        }
+        if (productName == null || productName.isBlank()) {
+            missingFields.add("productName");
+            warnings.add("Product name was not clearly extracted; verify against requisition item '" + pr.getItem().getName() + "'.");
+        } else if (!isComponentMatchingRequisition(productName, pr)) {
+            warnings.add("Component mismatch: '" + productName + "' does not match Requisition #"
+                    + requisitionId + " (" + pr.getItem().getName() + ").");
+        }
+        if (qty == null || qty <= 0) {
+            missingFields.add("quantity");
+            warnings.add("Quantity is missing or <= 0; review before saving.");
+        }
+        if (unitPrice == null || unitPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            missingFields.add("unitPrice");
+            warnings.add("Unit price is missing or <= 0; review before saving.");
+        }
+        if (totalPrice == null || totalPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            missingFields.add("totalPrice");
+            warnings.add("Total price is missing or <= 0; review before saving.");
+        }
+        if (deliveryDays == null || deliveryDays < 1) {
+            missingFields.add("deliveryDays");
+            warnings.add("Delivery days is missing or < 1; review before saving.");
+        }
+        if (paymentTerms == null || paymentTerms.isBlank()) {
+            missingFields.add("paymentTerms");
+            warnings.add("Payment terms were not extracted; defaulting to reviewable value.");
         }
 
-        Supplier supplier = supplierRepo.findByNameIgnoreCase(extracted.getSupplierName())
+        QuotationArithmeticCheckDto arithmeticCheck = null;
+        if (qty != null && qty > 0 && unitPrice != null && unitPrice.compareTo(BigDecimal.ZERO) > 0 && totalPrice != null) {
+            BigDecimal expectedTotal = unitPrice.multiply(BigDecimal.valueOf(qty));
+            BigDecimal diff = expectedTotal.subtract(totalPrice).abs();
+            boolean matches = diff.compareTo(new BigDecimal("0.05")) <= 0;
+            arithmeticCheck = new QuotationArithmeticCheckDto(
+                    qty,
+                    unitPrice.doubleValue(),
+                    totalPrice.doubleValue(),
+                    expectedTotal.doubleValue(),
+                    matches,
+                    diff.doubleValue()
+            );
+            if (!matches) {
+                warnings.add(String.format(
+                        "Arithmetic mismatch: %d × ₹%s = ₹%s, but extracted total is ₹%s (diff: ₹%s).",
+                        qty, unitPrice.toPlainString(), expectedTotal.toPlainString(),
+                        totalPrice.toPlainString(), diff.toPlainString()
+                ));
+            }
+        }
+
+        return new QuotationPreviewDto(
+                draftId,
+                safeFileName,
+                supplierName,
+                productName,
+                qty,
+                unitPrice != null ? unitPrice.doubleValue() : null,
+                totalPrice != null ? totalPrice.doubleValue() : null,
+                deliveryDays,
+                paymentTerms,
+                missingFields,
+                warnings,
+                arithmeticCheck
+        );
+    }
+
+    @Transactional
+    public List<Quotation> confirmAndSaveQuotation(Integer requisitionId, ConfirmQuotationRequest req) throws IOException {
+        PurchaseRequisition pr = requisitionRepo.findById(requisitionId)
+                .orElseThrow(() -> new IllegalArgumentException("Requisition not found: " + requisitionId));
+
+        if ("CONVERTED_TO_PO".equals(pr.getStatus())) {
+            throw new IllegalStateException("Requisition #" + requisitionId + " is already converted to a Purchase Order.");
+        }
+        if (req == null || req.supplierName() == null || req.supplierName().isBlank()) {
+            throw new IllegalArgumentException("Supplier name is required before saving a quotation.");
+        }
+        if (!isComponentMatchingRequisition(req.productName(), pr)) {
+            throw new IllegalArgumentException(
+                    "Component mismatch: '" + req.productName()
+                            + "' does not match Requisition #" + pr.getId() + " (" + pr.getItem().getName() + ").");
+        }
+        if (req.quantity() == null || req.quantity() <= 0) {
+            throw new IllegalArgumentException("Quantity must be greater than 0.");
+        }
+        if (req.unitPrice() == null || req.unitPrice() <= 0) {
+            throw new IllegalArgumentException("Unit price must be greater than 0.");
+        }
+        if (req.totalPrice() == null || req.totalPrice() <= 0) {
+            throw new IllegalArgumentException("Total price must be greater than 0.");
+        }
+        if (req.deliveryDays() == null || req.deliveryDays() < 1) {
+            throw new IllegalArgumentException("Delivery days must be at least 1.");
+        }
+
+        String trimmedSupplier = req.supplierName().trim();
+        Supplier supplier = supplierRepo.findByNameIgnoreCase(trimmedSupplier)
                 .orElseGet(() -> {
                     Supplier s = new Supplier();
-                    s.setName(extracted.getSupplierName());
-                    s.setContactEmail("quotes@" + extracted.getSupplierName().toLowerCase().replaceAll("[^a-z0-9]", "") + ".com");
+                    s.setName(trimmedSupplier);
+                    s.setContactEmail("quotes@" + trimmedSupplier.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "") + ".com");
                     s.setOnTimeDeliveryRate(new BigDecimal("88.00"));
                     s.setQualityRating(new BigDecimal("4.50"));
                     s.setTotalOrdersFulfilled(15);
                     return supplierRepo.save(s);
                 });
 
-        BigDecimal alignedTotal = extracted.getUnitPrice()
-                .multiply(BigDecimal.valueOf(pr.getRequestedQuantity()));
+        Path promotedPdf = promoteStagedPdf(req.draftId());
 
         Quotation quote = new Quotation();
         quote.setRequisition(pr);
         quote.setSupplier(supplier);
-        quote.setUnitPrice(extracted.getUnitPrice());
-        quote.setTotalPrice(alignedTotal);
-        quote.setDeliveryDays(extracted.getDeliveryDays());
-        quote.setPaymentTerms(extracted.getPaymentTerms());
-        quote.setRawPdfPath(file.getOriginalFilename());
+        quote.setUnitPrice(BigDecimal.valueOf(req.unitPrice()));
+        quote.setTotalPrice(BigDecimal.valueOf(req.totalPrice()));
+        quote.setDeliveryDays(req.deliveryDays());
+        quote.setPaymentTerms(
+                (req.paymentTerms() == null || req.paymentTerms().isBlank()) ? "Net 30" : req.paymentTerms().trim()
+        );
+        quote.setRawPdfPath(promotedPdf != null ? promotedPdf.toString() : null);
         quotationRepo.save(quote);
 
+        return rankQuotationsInternal(pr);
+    }
+
+    public ResponseEntity<Resource> getQuotationDocumentResource(Integer quotationId) throws IOException {
+        Quotation q = quotationRepo.findById(quotationId)
+                .orElseThrow(() -> new IllegalArgumentException("Quotation not found: " + quotationId));
+
+        if (q.getRawPdfPath() == null || q.getRawPdfPath().isBlank()) {
+            return ResponseEntity.notFound().build();
+        }
+
+        Path candidate = Path.of(q.getRawPdfPath()).toAbsolutePath().normalize();
+        if (!candidate.startsWith(QUOTATION_ROOT) || !Files.exists(candidate)) {
+            return ResponseEntity.notFound().build();
+        }
+
+        ByteArrayResource resource = new ByteArrayResource(Files.readAllBytes(candidate));
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + candidate.getFileName() + "\"")
+                .body(resource);
+    }
+
+    private List<Quotation> rankQuotationsInternal(PurchaseRequisition pr) throws IOException {
+        Integer requisitionId = pr.getId();
         List<Quotation> allQuotes = quotationRepo.findByRequisitionIdOrderByAiOverallScoreDesc(requisitionId);
         var rankInputs = new ArrayList<>();
         for (Quotation q : allQuotes) {
@@ -241,6 +459,72 @@ ExtractedQuotationDto extracted = objectMapper.readValue(rawExtract, ExtractedQu
         pr.setStatus("QUOTES_RECEIVED");
         requisitionRepo.save(pr);
         return quotationRepo.findByRequisitionIdOrderByAiOverallScoreDesc(requisitionId);
+    }
+
+    @Transactional
+    public List<Quotation> uploadAndRankQuotation(Integer requisitionId, MultipartFile file) throws IOException {
+        PurchaseRequisition pr = requisitionRepo.findById(requisitionId)
+                .orElseThrow(() -> new IllegalArgumentException("Requisition not found: " + requisitionId));
+
+        if ("CONVERTED_TO_PO".equals(pr.getStatus())) {
+            throw new IllegalStateException("Requisition #" + requisitionId + " is already converted to a Purchase Order.");
+        }
+
+        MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+        body.add("file", new ByteArrayResource(file.getBytes()) {
+            @Override
+            public String getFilename() {
+                return file.getOriginalFilename() != null ? file.getOriginalFilename() : "quote.pdf";
+            }
+        });
+
+        String rawExtract = aiRestClient.post()
+                .uri("/api/ai/extract-quotation")
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(body)
+                .retrieve()
+                .body(String.class);
+
+        ExtractedQuotationDto extracted = objectMapper.readValue(rawExtract, ExtractedQuotationDto.class);
+
+        String expectedItem = pr.getItem().getName().toLowerCase();
+        String extractedItem = extracted.getProductName() != null ? extracted.getProductName().toLowerCase() : "";
+        boolean itemMatches = extractedItem.contains("battery") && expectedItem.contains("battery")
+                || extractedItem.contains("processor") && expectedItem.contains("processor")
+                || extractedItem.contains("ssd") && expectedItem.contains("ssd")
+                || extractedItem.contains(pr.getItem().getSku().toLowerCase());
+
+        if (!itemMatches) {
+            throw new IllegalArgumentException(
+                    "Uploaded PDF is for '" + extracted.getProductName()
+                            + "', which does not match Requisition #" + requisitionId + " (" + pr.getItem().getName() + ").");
+        }
+
+        Supplier supplier = supplierRepo.findByNameIgnoreCase(extracted.getSupplierName())
+                .orElseGet(() -> {
+                    Supplier s = new Supplier();
+                    s.setName(extracted.getSupplierName());
+                    s.setContactEmail("quotes@" + extracted.getSupplierName().toLowerCase().replaceAll("[^a-z0-9]", "") + ".com");
+                    s.setOnTimeDeliveryRate(new BigDecimal("88.00"));
+                    s.setQualityRating(new BigDecimal("4.50"));
+                    s.setTotalOrdersFulfilled(15);
+                    return supplierRepo.save(s);
+                });
+
+        BigDecimal alignedTotal = extracted.getUnitPrice()
+                .multiply(BigDecimal.valueOf(pr.getRequestedQuantity()));
+
+        Quotation quote = new Quotation();
+        quote.setRequisition(pr);
+        quote.setSupplier(supplier);
+        quote.setUnitPrice(extracted.getUnitPrice());
+        quote.setTotalPrice(alignedTotal);
+        quote.setDeliveryDays(extracted.getDeliveryDays());
+        quote.setPaymentTerms(extracted.getPaymentTerms());
+        quote.setRawPdfPath(file.getOriginalFilename());
+        quotationRepo.save(quote);
+
+        return rankQuotationsInternal(pr);
     }
 
     @Transactional

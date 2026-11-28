@@ -5,13 +5,13 @@ import com.procureai.core.model.*;
 import com.procureai.core.repository.*;
 import com.procureai.core.service.ProcurementOrchestratorService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/procurement")
@@ -55,6 +55,27 @@ public class ProcurementController {
             @PathVariable Integer id,
             @RequestParam("file") MultipartFile file) throws IOException {
         return ResponseEntity.ok(orchestratorService.uploadAndRankQuotation(id, file));
+    }
+
+    @PostMapping("/requisitions/{reqId}/quotations/extract-preview")
+    public ResponseEntity<QuotationPreviewDto> previewQuotation(
+            @PathVariable Integer reqId,
+            @RequestParam("file") MultipartFile file
+    ) throws Exception {
+        return ResponseEntity.ok(orchestratorService.extractQuotationPreview(reqId, file));
+    }
+
+    @PostMapping("/requisitions/{reqId}/quotations/confirm")
+    public ResponseEntity<List<Quotation>> confirmQuotation(
+            @PathVariable Integer reqId,
+            @RequestBody ConfirmQuotationRequest request
+    ) throws Exception {
+        return ResponseEntity.ok(orchestratorService.confirmAndSaveQuotation(reqId, request));
+    }
+
+    @GetMapping("/quotations/{quotationId}/document")
+    public ResponseEntity<Resource> downloadQuotationDocument(@PathVariable Integer quotationId) throws Exception {
+        return orchestratorService.getQuotationDocumentResource(quotationId);
     }
 
     @PostMapping("/requisitions/{id}/submit-approval")

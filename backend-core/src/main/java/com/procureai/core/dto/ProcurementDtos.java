@@ -2,6 +2,8 @@ package com.procureai.core.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.math.BigDecimal;
+import java.util.Collections;
+import java.util.List;
 
 public class ProcurementDtos {
 
@@ -17,6 +19,14 @@ public class ProcurementDtos {
         private Double recent30dAvgConsumption;
         @JsonProperty("yesterday_consumption")
         private Double yesterdayConsumption;
+        @JsonProperty("safety_buffer_days")
+        private Double safetyBufferDays = 3.0;
+        @JsonProperty("target_coverage_days")
+        private Double targetCoverageDays;
+        @JsonProperty("min_order_quantity")
+        private Integer minOrderQuantity = 0;
+        @JsonProperty("pack_size")
+        private Integer packSize = 1;
 
         public String getSku() { return sku; }
         public void setSku(String sku) { this.sku = sku; }
@@ -30,34 +40,98 @@ public class ProcurementDtos {
         public void setRecent30dAvgConsumption(Double recent30dAvgConsumption) { this.recent30dAvgConsumption = recent30dAvgConsumption; }
         public Double getYesterdayConsumption() { return yesterdayConsumption; }
         public void setYesterdayConsumption(Double yesterdayConsumption) { this.yesterdayConsumption = yesterdayConsumption; }
+        public Double getSafetyBufferDays() { return safetyBufferDays; }
+        public void setSafetyBufferDays(Double safetyBufferDays) { this.safetyBufferDays = safetyBufferDays; }
+        public Double getTargetCoverageDays() { return targetCoverageDays; }
+        public void setTargetCoverageDays(Double targetCoverageDays) { this.targetCoverageDays = targetCoverageDays; }
+        public Integer getMinOrderQuantity() { return minOrderQuantity; }
+        public void setMinOrderQuantity(Integer minOrderQuantity) { this.minOrderQuantity = minOrderQuantity; }
+        public Integer getPackSize() { return packSize; }
+        public void setPackSize(Integer packSize) { this.packSize = packSize; }
     }
 
     public static class StockoutForecastResponse {
         private String sku;
+        @JsonProperty("sku_supported_in_model")
+        private Boolean skuSupportedInModel;
         @JsonProperty("current_stock")
         private Integer currentStock;
         @JsonProperty("predicted_daily_demand")
         private Double predictedDailyDemand;
+        @JsonProperty("forecast_method")
+        private String forecastMethod;
         @JsonProperty("estimated_days_until_stockout")
         private Double estimatedDaysUntilStockout;
+        @JsonProperty("supplier_lead_time_days")
+        private Integer supplierLeadTimeDays;
+        @JsonProperty("expected_demand_during_lead_time")
+        private Double expectedDemandDuringLeadTime;
+        @JsonProperty("safety_stock")
+        private Double safetyStock;
+        @JsonProperty("safety_stock_basis")
+        private String safetyStockBasis;
+        @JsonProperty("reorder_point")
+        private Double reorderPoint;
+        @JsonProperty("at_or_below_reorder_point")
+        private Boolean atOrBelowReorderPoint;
         @JsonProperty("stockout_risk")
         private Boolean stockoutRisk;
+        @JsonProperty("target_coverage_days")
+        private Double targetCoverageDays;
+        @JsonProperty("target_stock_level")
+        private Double targetStockLevel;
+        @JsonProperty("base_order_quantity")
+        private Integer baseOrderQuantity;
         @JsonProperty("recommended_reorder_quantity")
         private Integer recommendedReorderQuantity;
+        @JsonProperty("ordering_adjustments_applied")
+        private List<String> orderingAdjustmentsApplied = Collections.emptyList();
+        @JsonProperty("confidence_interval_status")
+        private String confidenceIntervalStatus;
+        @JsonProperty("assumptions_and_warnings")
+        private List<String> assumptionsAndWarnings = Collections.emptyList();
         private String explanation;
 
         public String getSku() { return sku; }
         public void setSku(String sku) { this.sku = sku; }
+        public Boolean getSkuSupportedInModel() { return skuSupportedInModel; }
+        public void setSkuSupportedInModel(Boolean skuSupportedInModel) { this.skuSupportedInModel = skuSupportedInModel; }
         public Integer getCurrentStock() { return currentStock; }
         public void setCurrentStock(Integer currentStock) { this.currentStock = currentStock; }
         public Double getPredictedDailyDemand() { return predictedDailyDemand; }
         public void setPredictedDailyDemand(Double predictedDailyDemand) { this.predictedDailyDemand = predictedDailyDemand; }
+        public String getForecastMethod() { return forecastMethod; }
+        public void setForecastMethod(String forecastMethod) { this.forecastMethod = forecastMethod; }
         public Double getEstimatedDaysUntilStockout() { return estimatedDaysUntilStockout; }
         public void setEstimatedDaysUntilStockout(Double estimatedDaysUntilStockout) { this.estimatedDaysUntilStockout = estimatedDaysUntilStockout; }
+        public Integer getSupplierLeadTimeDays() { return supplierLeadTimeDays; }
+        public void setSupplierLeadTimeDays(Integer supplierLeadTimeDays) { this.supplierLeadTimeDays = supplierLeadTimeDays; }
+        public Double getExpectedDemandDuringLeadTime() { return expectedDemandDuringLeadTime; }
+        public void setExpectedDemandDuringLeadTime(Double expectedDemandDuringLeadTime) { this.expectedDemandDuringLeadTime = expectedDemandDuringLeadTime; }
+        public Double getSafetyStock() { return safetyStock; }
+        public void setSafetyStock(Double safetyStock) { this.safetyStock = safetyStock; }
+        public String getSafetyStockBasis() { return safetyStockBasis; }
+        public void setSafetyStockBasis(String safetyStockBasis) { this.safetyStockBasis = safetyStockBasis; }
+        public Double getReorderPoint() { return reorderPoint; }
+        public void setReorderPoint(Double reorderPoint) { this.reorderPoint = reorderPoint; }
+        public Boolean getAtOrBelowReorderPoint() { return atOrBelowReorderPoint; }
+        public void setAtOrBelowReorderPoint(Boolean atOrBelowReorderPoint) { this.atOrBelowReorderPoint = atOrBelowReorderPoint; }
         public Boolean getStockoutRisk() { return stockoutRisk; }
         public void setStockoutRisk(Boolean stockoutRisk) { this.stockoutRisk = stockoutRisk; }
+        public Double getTargetCoverageDays() { return targetCoverageDays; }
+        public void setTargetCoverageDays(Double targetCoverageDays) { this.targetCoverageDays = targetCoverageDays; }
+        public Double getTargetStockLevel() { return targetStockLevel; }
+        public void setTargetStockLevel(Double targetStockLevel) { this.targetStockLevel = targetStockLevel; }
+        public Integer getBaseOrderQuantity() { return baseOrderQuantity; }
+        public void setBaseOrderQuantity(Integer baseOrderQuantity) { this.baseOrderQuantity = baseOrderQuantity; }
         public Integer getRecommendedReorderQuantity() { return recommendedReorderQuantity; }
         public void setRecommendedReorderQuantity(Integer recommendedReorderQuantity) { this.recommendedReorderQuantity = recommendedReorderQuantity; }
+        public List<String> getOrderingAdjustmentsApplied() { return orderingAdjustmentsApplied; }
+        public void setOrderingAdjustmentsApplied(List<String> orderingAdjustmentsApplied) { this.orderingAdjustmentsApplied = orderingAdjustmentsApplied; }
+        public String getConfidenceIntervalStatus() { return confidenceIntervalStatus; }
+        public void setConfidenceIntervalStatus(String confidenceIntervalStatus) { this.confidenceIntervalStatus = confidenceIntervalStatus; }
+        public List<String> getAssumptionsAndWarnings() { return assumptionsAndWarnings; }
+        public void setAssumptionsAndWarnings(List<String> assumptionsAndWarnings) { this.assumptionsAndWarnings = assumptionsAndWarnings; }
         public String getExplanation() { return explanation; }
         public void setExplanation(String explanation) { this.explanation = explanation; }
     }
@@ -216,4 +290,39 @@ public class ProcurementDtos {
         public BigDecimal getInvoiceTotalAmount() { return invoiceTotalAmount; }
         public void setInvoiceTotalAmount(BigDecimal invoiceTotalAmount) { this.invoiceTotalAmount = invoiceTotalAmount; }
     }
+
+    public record QuotationArithmeticCheckDto(
+        Integer quantity,
+        Double unitPrice,
+        Double providedTotalPrice,
+        Double expectedTotalPrice,
+        boolean matches,
+        Double absoluteDifference
+) {}
+
+public record QuotationPreviewDto(
+        String draftId,
+        String originalFileName,
+        String supplierName,
+        String productName,
+        Integer quantity,
+        Double unitPrice,
+        Double totalPrice,
+        Integer deliveryDays,
+        String paymentTerms,
+        List<String> missingFields,
+        List<String> validationWarnings,
+        QuotationArithmeticCheckDto arithmeticCheck
+) {}
+
+public record ConfirmQuotationRequest(
+        String draftId,
+        String supplierName,
+        String productName,
+        Integer quantity,
+        Double unitPrice,
+        Double totalPrice,
+        Integer deliveryDays,
+        String paymentTerms
+) {}
 }
