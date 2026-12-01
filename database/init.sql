@@ -99,6 +99,65 @@ CREATE TABLE invoices (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 8. Inventory Movement Audit Ledger
+CREATE TABLE inventory_movements (
+    id SERIAL PRIMARY KEY,
+    item_id INT NOT NULL REFERENCES inventory_items(id),
+    sku VARCHAR(50) NOT NULL,
+    movement_type VARCHAR(30) NOT NULL,
+    quantity_delta INT NOT NULL,
+    stock_after INT NOT NULL,
+    reference_code VARCHAR(100),
+    reason VARCHAR(255),
+    data_provenance VARCHAR(30) NOT NULL DEFAULT 'MANUAL_TEST'
+        CHECK (data_provenance IN ('REAL_OPERATIONAL', 'SYNTHETIC_DEMO', 'MANUAL_TEST')),
+    demand_source VARCHAR(40)
+        CHECK (demand_source IS NULL OR demand_source IN ('DIRECT_PRODUCTION_ISSUE', 'DERIVED_BOM_DEMAND')),
+    movement_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_inventory_movements_sku_prov_date
+    ON inventory_movements (sku, data_provenance, movement_date);
+
+-- 9. Demo Bill of Materials & Work Orders
+CREATE TABLE bom_products (
+    id SERIAL PRIMARY KEY,
+    product_code VARCHAR(50) UNIQUE NOT NULL,
+    product_name VARCHAR(150) NOT NULL,
+    is_demo BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE bom_components (
+    id SERIAL PRIMARY KEY,
+    bom_product_id INT NOT NULL REFERENCES bom_products(id) ON DELETE CASCADE,
+    item_id INT NOT NULL REFERENCES inventory_items(id),
+    component_sku VARCHAR(50) NOT NULL,
+    quantity_per_unit INT NOT NULL CHECK (quantity_per_unit > 0),
+    UNIQUE (bom_product_id, component_sku)
+);
+
+CREATE TABLE demo_work_orders (
+    id SERIAL PRIMARY KEY,
+    work_order_code VARCHAR(80) UNIQUE NOT NULL,
+    bom_product_id INT NOT NULL REFERENCES bom_products(id),
+    finished_quantity INT NOT NULL CHECK (finished_quantity > 0),
+    work_order_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    data_provenance VARCHAR(30) NOT NULL DEFAULT 'SYNTHETIC_DEMO'
+        CHECK (data_provenance IN ('SYNTHETIC_DEMO', 'MANUAL_TEST')),
+    status VARCHAR(30) NOT NULL DEFAULT 'EXPANDED',
+    notes VARCHAR(255),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 10. Schema Migration Tracking
+CREATE TABLE schema_migrations (
+    version VARCHAR(100) PRIMARY KEY,
+    checksum VARCHAR(64) NOT NULL,
+    applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Seed Initial Data for ABC Electronics
 INSERT INTO users (name, email, password_hash, role) VALUES
 ('Arjun Nair', 'inventory@abcelectronics.in', '$2a$10$dummyhashfornow1234567890', 'INVENTORY_MGR'),

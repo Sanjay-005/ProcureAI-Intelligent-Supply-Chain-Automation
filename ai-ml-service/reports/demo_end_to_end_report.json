@@ -1,0 +1,219 @@
+{
+  "work_order_expansion": {
+    "workOrderId": 1,
+    "workOrderCode": "DEMO-WO-BOM-2026-001",
+    "productCode": "LAPTOP-WORKSTATION-2BAT",
+    "productName": "ABC Mobile Workstation Dual-Battery Pack (Demo BOM)",
+    "finishedQuantity": 3,
+    "workOrderDate": "2026-12-01",
+    "dataProvenance": "SYNTHETIC_DEMO",
+    "demandSource": "DERIVED_BOM_DEMAND",
+    "status": "EXPANDED",
+    "lines": [
+      {
+        "componentSku": "CPU-I7-13700H",
+        "componentName": "Intel Core i7-13700H Processor",
+        "quantityPerUnit": 1,
+        "derivedQuantity": 3,
+        "stockBefore": 549,
+        "stockAfter": 546,
+        "reorderThreshold": 100,
+        "belowReorderThreshold": false,
+        "reorderStatus": "OK",
+        "movementId": 47,
+        "movementType": "PRODUCTION_ISSUE",
+        "demandSource": "DERIVED_BOM_DEMAND",
+        "dataProvenance": "SYNTHETIC_DEMO"
+      },
+      {
+        "componentSku": "BAT-LI-65WH",
+        "componentName": "65Wh Li-Ion Laptop Battery",
+        "quantityPerUnit": 2,
+        "derivedQuantity": 6,
+        "stockBefore": 85,
+        "stockAfter": 79,
+        "reorderThreshold": 150,
+        "belowReorderThreshold": true,
+        "reorderStatus": "REORDER_BELOW_THRESHOLD",
+        "movementId": 48,
+        "movementType": "PRODUCTION_ISSUE",
+        "demandSource": "DERIVED_BOM_DEMAND",
+        "dataProvenance": "SYNTHETIC_DEMO"
+      },
+      {
+        "componentSku": "SSD-NVME-1TB",
+        "componentName": "1TB PCIe Gen4 NVMe SSD",
+        "quantityPerUnit": 2,
+        "derivedQuantity": 6,
+        "stockBefore": 547,
+        "stockAfter": 541,
+        "reorderThreshold": 120,
+        "belowReorderThreshold": false,
+        "reorderStatus": "OK",
+        "movementId": 49,
+        "movementType": "PRODUCTION_ISSUE",
+        "demandSource": "DERIVED_BOM_DEMAND",
+        "dataProvenance": "SYNTHETIC_DEMO"
+      }
+    ]
+  },
+  "latest_bat_ledger_entries": [
+    {
+      "id": 48,
+      "item": {
+        "id": 1,
+        "sku": "BAT-LI-65WH",
+        "name": "65Wh Li-Ion Laptop Battery",
+        "category": "Power",
+        "currentStock": 79,
+        "reorderThreshold": 150,
+        "avgDailyConsumption": 20.0,
+        "unitCostEstimate": 480.0,
+        "updatedAt": "2026-12-01T18:35:24.638582"
+      },
+      "sku": "BAT-LI-65WH",
+      "movementType": "PRODUCTION_ISSUE",
+      "quantityDelta": -6,
+      "stockAfter": 79,
+      "referenceCode": "DEMO-WO-BOM-2026-001",
+      "reason": "[SYNTHETIC_DEMO] BOM expansion DEMO-WO-BOM-2026-001 (3 x LAPTOP-WORKSTATION-2BAT @ 2/unit)",
+      "dataProvenance": "SYNTHETIC_DEMO",
+      "demandSource": "DERIVED_BOM_DEMAND",
+      "movementDate": "2026-12-01",
+      "createdAt": "2026-12-01T18:35:24.638582"
+    },
+    {
+      "id": 45,
+      "item": {
+        "id": 1,
+        "sku": "BAT-LI-65WH",
+        "name": "65Wh Li-Ion Laptop Battery",
+        "category": "Power",
+        "currentStock": 79,
+        "reorderThreshold": 150,
+        "avgDailyConsumption": 20.0,
+        "unitCostEstimate": 480.0,
+        "updatedAt": "2026-12-01T18:35:24.638582"
+      },
+      "sku": "BAT-LI-65WH",
+      "movementType": "CYCLE_ADJUSTMENT",
+      "quantityDelta": 60,
+      "stockAfter": 85,
+      "referenceCode": "DEMO-RESTORE-BAT-01",
+      "reason": "Restore demo stock baseline from 25 to 85 after 3x20 MANUAL_TEST verification issues",
+      "dataProvenance": "MANUAL_TEST",
+      "demandSource": null,
+      "movementDate": "2026-12-01",
+      "createdAt": "2026-12-01T18:26:30.244569"
+    },
+    {
+      "id": 43,
+      "item": {
+        "id": 1,
+        "sku": "BAT-LI-65WH",
+        "name": "65Wh Li-Ion Laptop Battery",
+        "category": "Power",
+        "currentStock": 79,
+        "reorderThreshold": 150,
+        "avgDailyConsumption": 20.0,
+        "unitCostEstimate": 480.0,
+        "updatedAt": "2026-12-01T18:35:24.638582"
+      },
+      "sku": "BAT-LI-65WH",
+      "movementType": "PRODUCTION_ISSUE",
+      "quantityDelta": -20,
+      "stockAfter": 25,
+      "referenceCode": null,
+      "reason": "Manual ledger entry (PRODUCTION_ISSUE)",
+      "dataProvenance": "MANUAL_TEST",
+      "demandSource": "DIRECT_PRODUCTION_ISSUE",
+      "movementDate": "2026-12-01",
+      "createdAt": "2026-12-01T16:12:16.831553"
+    },
+    {
+      "id": 42,
+      "item": {
+        "id": 1,
+        "sku": "BAT-LI-65WH",
+        "name": "65Wh Li-Ion Laptop Battery",
+        "category": "Power",
+        "currentStock": 79,
+        "reorderThreshold": 150,
+        "avgDailyConsumption": 20.0,
+        "unitCostEstimate": 480.0,
+        "updatedAt": "2026-12-01T18:35:24.638582"
+      },
+      "sku": "BAT-LI-65WH",
+      "movementType": "PRODUCTION_ISSUE",
+      "quantityDelta": -20,
+      "stockAfter": 45,
+      "referenceCode": null,
+      "reason": "Manual ledger entry (PRODUCTION_ISSUE)",
+      "dataProvenance": "MANUAL_TEST",
+      "demandSource": "DIRECT_PRODUCTION_ISSUE",
+      "movementDate": "2026-12-01",
+      "createdAt": "2026-12-01T16:12:13.698709"
+    },
+    {
+      "id": 41,
+      "item": {
+        "id": 1,
+        "sku": "BAT-LI-65WH",
+        "name": "65Wh Li-Ion Laptop Battery",
+        "category": "Power",
+        "currentStock": 79,
+        "reorderThreshold": 150,
+        "avgDailyConsumption": 20.0,
+        "unitCostEstimate": 480.0,
+        "updatedAt": "2026-12-01T18:35:24.638582"
+      },
+      "sku": "BAT-LI-65WH",
+      "movementType": "PRODUCTION_ISSUE",
+      "quantityDelta": -20,
+      "stockAfter": 65,
+      "referenceCode": null,
+      "reason": "Manual ledger entry (PRODUCTION_ISSUE)",
+      "dataProvenance": "MANUAL_TEST",
+      "demandSource": "DIRECT_PRODUCTION_ISSUE",
+      "movementDate": "2026-12-01",
+      "createdAt": "2026-12-01T16:12:00.884129"
+    }
+  ],
+  "java_real_only_demand_history_count": 0,
+  "ai_provenance_counts": {
+    "REAL_OPERATIONAL": 0,
+    "SYNTHETIC_DEMO": 36,
+    "MANUAL_TEST": 4
+  },
+  "ai_demand_source_counts": {
+    "DIRECT_PRODUCTION_ISSUE": 37,
+    "DERIVED_BOM_DEMAND": 1
+  },
+  "has_real_operational_history": false,
+  "bat_reorder_status_check": {
+    "sku": "BAT-LI-65WH",
+    "current_stock": 79,
+    "reorder_point": 233.3,
+    "stockout_risk": true,
+    "recommended_reorder_quantity": 411,
+    "forecast_source_type": "fallback_demo_estimate",
+    "explanation": "REORDER RECOMMENDED [fallback/demo estimate (not a calibrated SKU-specific ML forecast)]: Current stock (79 units) is at or below the reorder point (233.3 units = 163.31 lead-time demand + 69.99 safety stock), lasting ~3.4 days at 23.33 units/day. Recommended order quantity is 411 units to reach target stock (489.93 units over 21 days). Human review/approval is required before issuing any PO."
+  },
+  "postgres_totals": {
+    "total_ledger_rows": 49,
+    "real_operational_export_rows": 0,
+    "by_provenance": {
+      "SYNTHETIC_DEMO": 38,
+      "MANUAL_TEST": 11
+    },
+    "by_demand_source": {
+      "DIRECT_PRODUCTION_ISSUE": 44,
+      "DERIVED_BOM_DEMAND": 3,
+      "NON_DEMAND_MOVEMENT": 2
+    }
+  },
+  "bom_products_available": [
+    "LAPTOP-PRO-15",
+    "LAPTOP-WORKSTATION-2BAT"
+  ]
+}

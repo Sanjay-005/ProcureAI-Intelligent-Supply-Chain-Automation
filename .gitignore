@@ -23,3 +23,6 @@ venv/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Maven build output (keep .mvn/wrapper/maven-wrapper.jar)
+backend-core/target/

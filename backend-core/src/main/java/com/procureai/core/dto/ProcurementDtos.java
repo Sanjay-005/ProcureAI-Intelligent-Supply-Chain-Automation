@@ -2,6 +2,7 @@ package com.procureai.core.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Collections;
 import java.util.List;
 
@@ -331,12 +332,77 @@ public record RecordMovementRequest(
             String movementType,
             Integer quantity,
             String referenceCode,
-            String reason
-    ) {}
+            String reason,
+            String dataProvenance,
+            LocalDate movementDate
+    ) {
+        public RecordMovementRequest(
+                String sku,
+                String movementType,
+                Integer quantity,
+                String referenceCode,
+                String reason) {
+            this(sku, movementType, quantity, referenceCode, reason, null, null);
+        }
+    }
 
     public record DailyDemandPointDto(
             String date,
             Integer productionIssuedUnits,
             Integer movementCount
+    ) {}
+
+    public record BomComponentDto(
+            String componentSku,
+            String componentName,
+            Integer quantityPerUnit,
+            Integer currentStock,
+            Integer reorderThreshold
+    ) {}
+
+    public record BomProductDto(
+            Integer id,
+            String productCode,
+            String productName,
+            boolean demo,
+            List<BomComponentDto> components
+    ) {}
+
+    public record ExpandBomWorkOrderRequest(
+            String workOrderCode,
+            String productCode,
+            Integer finishedQuantity,
+            LocalDate workOrderDate,
+            String dataProvenance,
+            String notes
+    ) {}
+
+    public record BomComponentExpansionLineDto(
+            String componentSku,
+            String componentName,
+            Integer quantityPerUnit,
+            Integer derivedQuantity,
+            Integer stockBefore,
+            Integer stockAfter,
+            Integer reorderThreshold,
+            boolean belowReorderThreshold,
+            String reorderStatus,
+            Integer movementId,
+            String movementType,
+            String demandSource,
+            String dataProvenance
+    ) {}
+
+    public record BomWorkOrderExpansionResponse(
+            Integer workOrderId,
+            String workOrderCode,
+            String productCode,
+            String productName,
+            Integer finishedQuantity,
+            String workOrderDate,
+            String dataProvenance,
+            String demandSource,
+            String status,
+            List<BomComponentExpansionLineDto> lines
     ) {}
 }

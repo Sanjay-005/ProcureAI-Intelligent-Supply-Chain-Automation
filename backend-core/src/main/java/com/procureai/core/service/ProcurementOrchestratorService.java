@@ -46,6 +46,14 @@ public class ProcurementOrchestratorService {
     private static final Path QUOTATION_ROOT = Path.of("uploads", "quotations").toAbsolutePath().normalize();
     private static final Path STAGED_ROOT = QUOTATION_ROOT.resolve("staged").normalize();
 
+    private static final String PROVENANCE_REAL = "REAL_OPERATIONAL";
+    private static final String PROVENANCE_SYNTHETIC = "SYNTHETIC_DEMO";
+    private static final String PROVENANCE_MANUAL_TEST = "MANUAL_TEST";
+    private static final Set<String> VALID_PUBLIC_PROVENANCES = Set.of(
+            PROVENANCE_SYNTHETIC, PROVENANCE_MANUAL_TEST);
+    public static final String DEMAND_SOURCE_DIRECT = "DIRECT_PRODUCTION_ISSUE";
+    public static final String DEMAND_SOURCE_DERIVED_BOM = "DERIVED_BOM_DEMAND";
+
     public ProcurementOrchestratorService(
             InventoryItemRepository inventoryRepo,
             InventoryMovementRepository movementRepo,
@@ -106,7 +114,12 @@ public class ProcurementOrchestratorService {
                 }
                 delta = -req.quantity();
             }
-            case "CYCLE_ADJUSTMENT" -> delta = req.quantity();
+            case "CYCLE_ADJUSTMENT" -> {
+                if (req.reason() == null || req.reason().isBlank()) {
+                    throw new IllegalArgumentException("A reason is required for cycle adjustments.");
+                }
+                delta = req.quantity();
+            }
             default -> throw new IllegalArgumentException("Unsupported movement type: " + req.movementType());
         }
 
@@ -114,8 +127,166 @@ public class ProcurementOrchestratorService {
                 ? null : req.referenceCode().trim();
         String reasonText = (req.reason() == null || req.reason().isBlank())
                 ? "Manual ledger entry (" + normalizedType + ")" : req.reason().trim();
+        String provenance = resolveMovementProvenance(req.dataProvenance(), refCode, reasonText);
+        LocalDate movementDate = req.movementDate() != null ? req.movementDate() : LocalDate.now();
+        if (movementDate.isAfter(LocalDate.now())) {
+            throw new IllegalArgumentException("Movement date cannot be in the future: " + movementDate);
+        }
 
-        return recordInventoryMovementInternal(item, normalizedType, delta, refCode, reasonText);
+        String demandSource = "PRODUCTION_ISSUE".equals(normalizedType) ? DEMAND_SOURCE_DIRECT : null;
+
+        return recordInventoryMovementInternal(
+                item, normalizedType, delta, refCode, reasonText, provenance, demandSource, movementDate);
+    }
+
+    /**
+     * Records a derived component PRODUCTION_ISSUE created from expanding a demo BOM work order.
+     * Strictly separates DERIVED_BOM_DEMAND from DIRECT_PRODUCTION_ISSUE and forbids REAL_OPERATIONAL.
+     */
+    @Transactional
+    public InventoryMovement recordDerivedBomIssueMovement(
+            String sku,
+            int quantity,
+            String workOrderCode,
+            String reason,
+            String requestedProvenance,
+            LocalDate movementDate) {
+        if (sku == null || sku.isBlank()) {
+            throw new IllegalArgumentException("Component SKU is required for BOM demand issue.");
+        }
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("Derived BOM issue quantity must be positive.");
+        }
+        if (workOrderCode == null || workOrderCode.isBlank()) {
+            throw new IllegalArgumentException("Work order code is required for BOM demand issue.");
+        }
+
+        String normProv = (requestedProvenance == null || requestedProvenance.isBlank())
+                ? PROVENANCE_SYNTHETIC
+                : requestedProvenance.trim().toUpperCase(Locale.ROOT);
+        if (PROVENANCE_REAL.equals(normProv) || !VALID_PUBLIC_PROVENANCES.contains(normProv)) {
+            throw new IllegalArgumentException(
+                    "Demo BOM movements cannot be labeled REAL_OPERATIONAL; allowed: SYNTHETIC_DEMO, MANUAL_TEST.");
+        }
+
+        LocalDate effectiveDate = movementDate != null ? movementDate : LocalDate.now();
+        if (effectiveDate.isAfter(LocalDate.now())) {
+            throw new IllegalArgumentException("Work order date cannot be in the future: " + effectiveDate);
+        }
+
+        InventoryItem item = inventoryRepo.findBySku(sku.trim())
+                .orElseThrow(() -> new IllegalArgumentException("Unknown component SKU: " + sku.trim()));
+
+        String reasonText = (reason == null || reason.isBlank())
+                ? "[" + normProv + "] Derived BOM demand from work order " + workOrderCode.trim()
+                : reason.trim();
+
+        return recordInventoryMovementInternal(
+                item,
+                "PRODUCTION_ISSUE",
+                -quantity,
+                workOrderCode.trim(),
+                reasonText,
+                normProv,
+                DEMAND_SOURCE_DERIVED_BOM,
+                effectiveDate
+        );
+    }
+
+    /**
+     * Trusted backend entry point for verified operational production workflows.
+     * Not exposed on the generic browser movement endpoint so REAL_OPERATIONAL cannot be self-declared.
+     */
+    @Transactional
+    public InventoryMovement recordTrustedOperationalMovement(
+            String sku,
+            String movementType,
+            int quantity,
+            String referenceCode,
+            String reason,
+            LocalDate movementDate) {
+        if (sku == null || sku.isBlank()) {
+            throw new IllegalArgumentException("SKU is required to record an operational movement.");
+        }
+        if (movementType == null || movementType.isBlank()) {
+            throw new IllegalArgumentException("Movement type is required.");
+        }
+        if (quantity == 0) {
+            throw new IllegalArgumentException("Quantity must be non-zero.");
+        }
+        if (referenceCode == null || referenceCode.isBlank()) {
+            throw new IllegalArgumentException("Operational reference code is required for REAL_OPERATIONAL movements.");
+        }
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("Operational reason is required for REAL_OPERATIONAL movements.");
+        }
+        String cleanRef = referenceCode.trim();
+        String cleanReason = reason.trim();
+        if (hasSyntheticMarkers(cleanRef, cleanReason) || "WO-104".equalsIgnoreCase(cleanRef)) {
+            throw new IllegalArgumentException("Cannot record synthetic or test markers as REAL_OPERATIONAL.");
+        }
+
+        InventoryItem item = inventoryRepo.findBySku(sku.trim())
+                .orElseThrow(() -> new IllegalArgumentException("Unknown SKU: " + sku.trim()));
+
+        String normalizedType = movementType.trim().toUpperCase(Locale.ROOT);
+        int delta = switch (normalizedType) {
+            case "SUPPLIER_RECEIPT" -> {
+                if (quantity <= 0) throw new IllegalArgumentException("Supplier receipt quantity must be positive.");
+                yield quantity;
+            }
+            case "PRODUCTION_ISSUE", "DAMAGE_ADJUSTMENT" -> {
+                if (quantity <= 0) throw new IllegalArgumentException(normalizedType + " quantity must be positive.");
+                yield -quantity;
+            }
+            case "CYCLE_ADJUSTMENT" -> quantity;
+            default -> throw new IllegalArgumentException("Unsupported movement type: " + movementType);
+        };
+
+        LocalDate effectiveDate = movementDate != null ? movementDate : LocalDate.now();
+        if (effectiveDate.isAfter(LocalDate.now())) {
+            throw new IllegalArgumentException("Movement date cannot be in the future: " + effectiveDate);
+        }
+
+        String demandSource = "PRODUCTION_ISSUE".equals(normalizedType) ? DEMAND_SOURCE_DIRECT : null;
+
+        return recordInventoryMovementInternal(
+                item, normalizedType, delta, cleanRef, cleanReason, PROVENANCE_REAL, demandSource, effectiveDate);
+    }
+
+    private boolean hasSyntheticMarkers(String referenceCode, String reason) {
+        String combined = ((reason != null ? reason : "") + " " + (referenceCode != null ? referenceCode : ""))
+                .toUpperCase(Locale.ROOT);
+        return combined.contains("[SYNTHETIC_DEMO]")
+                || combined.contains("SYNTHETIC")
+                || combined.contains("SYN-WO-");
+    }
+
+    private String resolveMovementProvenance(String requestedProvenance, String referenceCode, String reason) {
+        boolean syntheticDetected = hasSyntheticMarkers(referenceCode, reason);
+        if (requestedProvenance != null && !requestedProvenance.isBlank()) {
+            String normalized = requestedProvenance.trim().toUpperCase(Locale.ROOT);
+            if (PROVENANCE_REAL.equals(normalized)) {
+                throw new IllegalArgumentException(
+                        "REAL_OPERATIONAL provenance cannot be self-declared via the generic movement endpoint; "
+                                + "only trusted backend production workflows may record REAL_OPERATIONAL movements.");
+            }
+            if (!VALID_PUBLIC_PROVENANCES.contains(normalized)) {
+                throw new IllegalArgumentException(
+                        "Unsupported dataProvenance: " + requestedProvenance
+                                + ". Allowed values for generic entry: MANUAL_TEST, SYNTHETIC_DEMO.");
+            }
+            return normalized;
+        }
+        // Never infer REAL_OPERATIONAL merely because synthetic markers are absent.
+        return syntheticDetected ? PROVENANCE_SYNTHETIC : PROVENANCE_MANUAL_TEST;
+    }
+
+    private LocalDate effectiveMovementDate(InventoryMovement movement) {
+        if (movement.getMovementDate() != null) {
+            return movement.getMovementDate();
+        }
+        return movement.getCreatedAt() != null ? movement.getCreatedAt().toLocalDate() : LocalDate.now();
     }
 
     private InventoryMovement recordInventoryMovementInternal(
@@ -123,12 +294,20 @@ public class ProcurementOrchestratorService {
             String movementType,
             int quantityDelta,
             String referenceCode,
-            String reason) {
+            String reason,
+            String dataProvenance,
+            String demandSource,
+            LocalDate movementDate) {
         if (quantityDelta == 0) {
             throw new IllegalArgumentException("Movement quantity delta cannot be zero.");
         }
         int currentStock = item.getCurrentStock() != null ? item.getCurrentStock() : 0;
-        int nextStock = currentStock + quantityDelta;
+        int nextStock;
+        try {
+            nextStock = Math.addExact(currentStock, quantityDelta);
+        } catch (ArithmeticException ex) {
+            throw new IllegalArgumentException("Stock update overflows integer limits.");
+        }
         if (nextStock < 0) {
             throw new IllegalArgumentException(
                     "Insufficient stock for SKU " + item.getSku()
@@ -148,6 +327,9 @@ public class ProcurementOrchestratorService {
         movement.setStockAfter(nextStock);
         movement.setReferenceCode(referenceCode);
         movement.setReason(reason);
+        movement.setDataProvenance(dataProvenance != null ? dataProvenance : PROVENANCE_MANUAL_TEST);
+        movement.setDemandSource(demandSource);
+        movement.setMovementDate(movementDate != null ? movementDate : now.toLocalDate());
         movement.setCreatedAt(now);
         return movementRepo.save(movement);
     }
@@ -161,20 +343,20 @@ public class ProcurementOrchestratorService {
             if (from.isAfter(to)) {
                 throw new IllegalArgumentException("'from' date cannot be after 'to' date.");
             }
-            return movementRepo.findBySkuAndCreatedAtBetweenOrderByCreatedAtDescIdDesc(
-                    cleanSku, from.atStartOfDay(), to.atTime(LocalTime.MAX));
+            return movementRepo.findBySkuAndMovementDateBetweenOrderByMovementDateDescCreatedAtDescIdDesc(
+                    cleanSku, from, to);
         }
         if (from != null) {
-            return movementRepo.findBySkuOrderByCreatedAtDescIdDesc(cleanSku).stream()
-                    .filter(m -> !m.getCreatedAt().toLocalDate().isBefore(from))
+            return movementRepo.findBySkuOrderByMovementDateDescCreatedAtDescIdDesc(cleanSku).stream()
+                    .filter(m -> !effectiveMovementDate(m).isBefore(from))
                     .toList();
         }
         if (to != null) {
-            return movementRepo.findBySkuOrderByCreatedAtDescIdDesc(cleanSku).stream()
-                    .filter(m -> !m.getCreatedAt().toLocalDate().isAfter(to))
+            return movementRepo.findBySkuOrderByMovementDateDescCreatedAtDescIdDesc(cleanSku).stream()
+                    .filter(m -> !effectiveMovementDate(m).isAfter(to))
                     .toList();
         }
-        return movementRepo.findBySkuOrderByCreatedAtDescIdDesc(cleanSku);
+        return movementRepo.findBySkuOrderByMovementDateDescCreatedAtDescIdDesc(cleanSku);
     }
 
     public List<DailyDemandPointDto> getDailyProductionDemand(String sku, LocalDate from, LocalDate to) {
@@ -185,7 +367,13 @@ public class ProcurementOrchestratorService {
             if (!"PRODUCTION_ISSUE".equalsIgnoreCase(m.getMovementType())) {
                 continue;
             }
-            LocalDate day = m.getCreatedAt().toLocalDate();
+            if (!PROVENANCE_REAL.equalsIgnoreCase(m.getDataProvenance())) {
+                continue;
+            }
+            if (DEMAND_SOURCE_DERIVED_BOM.equalsIgnoreCase(m.getDemandSource())) {
+                continue;
+            }
+            LocalDate day = effectiveMovementDate(m);
             int issuedUnits = Math.abs(m.getQuantityDelta() != null ? m.getQuantityDelta() : 0);
             int[] bucket = dailyAgg.computeIfAbsent(day, k -> new int[]{0, 0});
             bucket[0] += issuedUnits;
@@ -803,7 +991,10 @@ public class ProcurementOrchestratorService {
                         "SUPPLIER_RECEIPT",
                         goodReceivedQty,
                         po.getPoNumber(),
-                        "3-Way Match verified for invoice " + req.getInvoiceNumber()
+                        "3-Way Match verified for invoice " + req.getInvoiceNumber(),
+                        PROVENANCE_MANUAL_TEST,
+                        null,
+                        LocalDate.now()
                 );
             }
         } else {

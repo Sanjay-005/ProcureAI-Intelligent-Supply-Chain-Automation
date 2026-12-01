@@ -18,10 +18,12 @@ def aggregate_production_issue_daily_demand(movements_df: pd.DataFrame) -> pd.Da
     Does NOT treat supplier receipts or adjustments as demand, and does NOT fabricate
     zero-demand rows for unrecorded calendar dates.
     """
-    required = {"sku", "movement_type", "quantity_delta", "created_at"}
+    required = {"sku", "movement_type", "quantity_delta"}
     missing = required - set(movements_df.columns)
     if missing:
         raise ValueError(f"Missing required movement columns: {sorted(missing)}")
+    if "movement_date" not in movements_df.columns and "created_at" not in movements_df.columns:
+        raise ValueError("Missing required event date column: need 'movement_date' or 'created_at'")
 
     if movements_df.empty:
         return pd.DataFrame(
@@ -50,13 +52,22 @@ def aggregate_production_issue_daily_demand(movements_df: pd.DataFrame) -> pd.Da
         )
 
     issues_df["sku"] = issues_df["sku"].astype(str).str.strip()
-    issues_df["demand_date"] = pd.to_datetime(issues_df["created_at"], format="ISO8601").dt.floor("D")
+    if "movement_date" in issues_df.columns:
+        event_dates = pd.to_datetime(issues_df["movement_date"], format="ISO8601", errors="coerce").dt.floor("D")
+        if "created_at" in issues_df.columns:
+            created_dates = pd.to_datetime(issues_df["created_at"], format="ISO8601", errors="coerce").dt.floor("D")
+            event_dates = event_dates.fillna(created_dates)
+        issues_df["demand_date"] = event_dates
+    else:
+        issues_df["demand_date"] = pd.to_datetime(issues_df["created_at"], format="ISO8601").dt.floor("D")
     issues_df["abs_qty"] = issues_df["quantity_delta"].abs().astype(float)
 
     reasons = issues_df["reason"] if "reason" in issues_df.columns else pd.Series([None] * len(issues_df), index=issues_df.index)
     refs = issues_df["reference_code"] if "reference_code" in issues_df.columns else pd.Series([None] * len(issues_df), index=issues_df.index)
+    provs = issues_df["data_provenance"] if "data_provenance" in issues_df.columns else pd.Series([None] * len(issues_df), index=issues_df.index)
     issues_df["is_synthetic"] = [
-        is_synthetic_movement(r, ref) for r, ref in zip(reasons, refs)
+        (str(prov).strip().upper() == "SYNTHETIC_DEMO") or is_synthetic_movement(r, ref)
+        for r, ref, prov in zip(reasons, refs, provs)
     ]
 
     daily = (

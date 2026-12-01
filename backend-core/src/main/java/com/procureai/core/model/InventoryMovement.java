@@ -1,6 +1,7 @@
 package com.procureai.core.model;
 
 import jakarta.persistence.*;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Entity
@@ -33,6 +34,15 @@ public class InventoryMovement {
     @Column(length = 255)
     private String reason;
 
+    @Column(name = "data_provenance", nullable = false, length = 30)
+    private String dataProvenance = "MANUAL_TEST";
+
+    @Column(name = "demand_source", length = 40)
+    private String demandSource;
+
+    @Column(name = "movement_date", nullable = false)
+    private LocalDate movementDate;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -52,6 +62,12 @@ public class InventoryMovement {
     public void setReferenceCode(String referenceCode) { this.referenceCode = referenceCode; }
     public String getReason() { return reason; }
     public void setReason(String reason) { this.reason = reason; }
+    public String getDataProvenance() { return dataProvenance; }
+    public void setDataProvenance(String dataProvenance) { this.dataProvenance = dataProvenance; }
+    public String getDemandSource() { return demandSource; }
+    public void setDemandSource(String demandSource) { this.demandSource = demandSource; }
+    public LocalDate getMovementDate() { return movementDate; }
+    public void setMovementDate(LocalDate movementDate) { this.movementDate = movementDate; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 }

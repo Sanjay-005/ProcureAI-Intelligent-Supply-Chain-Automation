@@ -10,6 +10,7 @@ import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
 
+from app.movement_provenance import export_real_operational_training_df
 from app.sku_demand_features import (
     aggregate_production_issue_daily_demand,
     build_sku_past_only_features,
@@ -117,23 +118,23 @@ def load_movements_from_postgres(
     port: int = 5432,
     dbname: str = "procureai_db",
     user: str = "procure_admin",
-    password: str = "procure_password",
+    password: str = "procure_secret_password",
     sku: Optional[str] = None,
 ) -> pd.DataFrame:
     import psycopg2  # imported lazily so CSV mode does not require psycopg2
 
     conn = psycopg2.connect(host=host, port=port, dbname=dbname, user=user, password=password)
     try:
-        if sku:
-            query = (
-                "SELECT sku, movement_type, quantity_delta, stock_after, reference_code, reason, created_at "
-                "FROM inventory_movements WHERE sku = %s ORDER BY created_at, id"
-            )
-            return pd.read_sql_query(query, conn, params=(sku,))
-        query = (
-            "SELECT sku, movement_type, quantity_delta, stock_after, reference_code, reason, created_at "
-            "FROM inventory_movements ORDER BY created_at, id"
+        base_sql = (
+            "SELECT sku, movement_type, quantity_delta, stock_after, reference_code, reason, "
+            "data_provenance, movement_date, created_at "
+            "FROM inventory_movements "
+            "WHERE data_provenance = 'REAL_OPERATIONAL' AND movement_type = 'PRODUCTION_ISSUE' "
         )
+        if sku:
+            query = base_sql + "AND sku = %s ORDER BY movement_date, created_at, id"
+            return pd.read_sql_query(query, conn, params=(sku,))
+        query = base_sql + "ORDER BY movement_date, created_at, id"
         return pd.read_sql_query(query, conn)
     finally:
         conn.close()
@@ -145,13 +146,17 @@ def train_and_evaluate_sku_model(
     test_date_fraction: float = 0.2,
     model_output_path: str = DEFAULT_MODEL_PATH,
 ) -> dict:
-    df_src = movements_df.copy()
-    if sku_filter:
-        df_src = df_src[df_src["sku"].astype(str).str.strip() == sku_filter.strip()].copy()
+    # Gate strictly to REAL_OPERATIONAL PRODUCTION_ISSUE rows; never train on synthetic/manual test rows.
+    df_src = export_real_operational_training_df(movements_df, sku=sku_filter)
+    if df_src.empty:
+        raise ValueError(
+            "No REAL_OPERATIONAL PRODUCTION_ISSUE records found for training. "
+            "Training is gated until genuine operational history is collected."
+        )
 
     daily_df = aggregate_production_issue_daily_demand(df_src)
     if daily_df.empty:
-        raise ValueError("No PRODUCTION_ISSUE daily demand records found for training.")
+        raise ValueError("No REAL_OPERATIONAL PRODUCTION_ISSUE daily demand records found for training.")
 
     feat_df, sku_map = build_sku_past_only_features(daily_df, drop_rows_without_prior_history=True)
     if len(feat_df) < 3:

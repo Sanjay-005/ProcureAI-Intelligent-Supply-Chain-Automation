@@ -4,6 +4,8 @@ import tempfile
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List
+from app.demand_history import build_sku_demand_history
+from app.ledger_db import load_movements_from_postgres
 from app.schemas import (
     ExtractedQuotation,
     SupplierQuoteInput,
@@ -42,6 +44,21 @@ def health_check():
         "risk_model_metrics": risk_artifact["metrics"],
         "dataset": demand_artifact["dataset_source"],
     }
+
+
+@app.get("/api/ai/demand/history/{sku}")
+def get_sku_demand_history_endpoint(sku: str):
+    try:
+        movements_df = load_movements_from_postgres(sku=sku)
+    except Exception as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Failed to query live PostgreSQL movement ledger: {str(e)}",
+        )
+    try:
+        return build_sku_demand_history(movements_df, sku=sku)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to build SKU demand history: {str(e)}")
 
 
 @app.post("/api/ai/extract-quotation", response_model=ExtractedQuotation)

@@ -3,6 +3,7 @@ package com.procureai.core.controller;
 import com.procureai.core.dto.ProcurementDtos.*;
 import com.procureai.core.model.*;
 import com.procureai.core.repository.*;
+import com.procureai.core.service.BomDemoService;
 import com.procureai.core.service.ProcurementOrchestratorService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.Resource;
@@ -21,6 +22,7 @@ import java.time.LocalDate;
 public class ProcurementController {
 
     private final ProcurementOrchestratorService orchestratorService;
+    private final BomDemoService bomDemoService;
     private final PurchaseRequisitionRepository requisitionRepo;
     private final QuotationRepository quotationRepo;
     private final PurchaseOrderRepository poRepo;
@@ -133,5 +135,21 @@ public class ProcurementController {
             @RequestParam(required = false) LocalDate from,
             @RequestParam(required = false) LocalDate to) {
         return orchestratorService.getDailyProductionDemand(sku, from, to);
+    }
+
+    @GetMapping("/bom/products")
+    public List<BomProductDto> getBomProducts() {
+        return bomDemoService.listBomProducts();
+    }
+
+    @GetMapping("/bom/work-orders")
+    public List<DemoWorkOrder> getBomWorkOrders() {
+        return bomDemoService.listWorkOrders();
+    }
+
+    @PostMapping("/bom/work-orders/expand")
+    public ResponseEntity<BomWorkOrderExpansionResponse> expandBomWorkOrder(
+            @RequestBody ExpandBomWorkOrderRequest request) {
+        return ResponseEntity.ok(bomDemoService.expandDemoWorkOrder(request));
     }
 }
